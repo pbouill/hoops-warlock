@@ -10,6 +10,7 @@ from hoops_warlock.errors import InvalidSessionError
 from hoops_warlock.config import YAHOO_CLIENT_ID, NGROK_ENDPOINT, YAHOO_LEAGUE_ID
 from hoops_warlock.auth import AccessTokenGrant
 from hoops_warlock.enums import SessionKeys
+# from hoops_warlock.db import Users, session
 from hoops_warlock.util.log import logger
 
 
@@ -46,8 +47,10 @@ class Agent:
 
     @classmethod
     def from_session(cls, session: dict[str, Any]) -> Self:
-        if (code_verifier := session[SessionKeys.CODE_VERIFIER]) is None:
-            raise InvalidSessionError(f'Invalid session. {code_verifier=}')
+        try:
+            code_verifier = session[SessionKeys.CODE_VERIFIER]
+        except KeyError as ke:
+            raise InvalidSessionError(f'Invalid session. {ke}')
         try:
             access_token_grant = AccessTokenGrant.from_session(session=session)
         except MissingTokenError as mte:
@@ -81,6 +84,7 @@ class Agent:
             url=YAHOO_OAUTH_AUTH_URL,
             state=self.state,
             code_verifier=self.code_verifier,
+            scope='email',
             **kwargs
         )
         return authorization_url
