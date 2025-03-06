@@ -1,6 +1,6 @@
 -r requirements.txt
-types-requests>=2.32.0.20250301
-types-oauthlib>=3.2.0.20240806
+types-requests>=2.32.0.20250306
 ipykernel>=6.29.5
 ngrok>=1.4.0
 nbstripout>=0.8.1
+types-Authlib>=1.4.0.20241230
