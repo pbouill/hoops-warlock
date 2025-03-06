@@ -9,7 +9,8 @@ from authlib.integrations.base_client.errors import InvalidTokenError, MissingTo
 from starlette.middleware.sessions import SessionMiddleware
 
 from hoops_warlock.errors import InvalidSessionError
-from hoops_warlock.client import Agent
+from hoops_warlock.agent import Agent
+from hoops_warlock.users import User, get_user_by_id, update_user
 from hoops_warlock.config import NGROK_ENDPOINT, NGROK_AUTHTOKEN, PORT, SESSION_KEY
 from hoops_warlock.util.log import logger
 
@@ -48,14 +49,17 @@ async def root(request: Request):
         agent = Agent.from_session(session=request.session)
         await agent.ensure_active_token()
         logger.debug(f'User is logged in. {agent=}')
-        return await agent.get_user_guid()
+        guid = await agent.get_user_guid()
+        user = User(id=guid, token=agent.token, code_verifier=agent.code_verifier)
+        user.save()
+        return user.id
     except InvalidSessionError as ise:
         logger.info(f'Invalid session found. Redirecting to /authorize. {ise}')
     except InvalidTokenError as ite:
         logger.info(f'Invalid token found in session. Redirecting to /authorize. {ite}')
     except MissingTokenError as mte:
         logger.info(f'Missing token found in session. Redirecting to /authorize. {mte}')
-    return RedirectResponse(f'/authorize')
+    return RedirectResponse(f'/authorize')  
 
 @app.get("/authorize")
 async def authorize(request: Request):
