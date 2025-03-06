@@ -10,6 +10,7 @@ from hoops_warlock.errors import InvalidSessionError
 from hoops_warlock.config import YAHOO_CLIENT_ID, NGROK_ENDPOINT, YAHOO_LEAGUE_ID
 from hoops_warlock.auth import AccessTokenGrant
 from hoops_warlock.enums import SessionKeys
+from hoops_warlock.db import User
 # from hoops_warlock.db import Users, session
 from hoops_warlock.util.log import logger
 
@@ -62,6 +63,13 @@ class Agent:
         )
         logger.debug(f'{cls}: {o}')
         return o
+    
+    @classmethod
+    def from_user(cls, user: User) -> Self:
+        return cls(
+            code_verifier=user.code_verifier,
+            token=user.get_token(),
+        )
     
     @property
     def token(self) -> Optional[AccessTokenGrant]:

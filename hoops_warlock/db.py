@@ -1,21 +1,16 @@
-from typing import Optional
+from typing import Optional, Self
 from datetime import datetime, timezone
-import json
 
 from sqlalchemy import (
-    Column,
     String,
-    Text,
-    text,
     DateTime,
-    Integer,
     JSON,
     create_engine,
-    event,
 )
 from sqlalchemy.orm import sessionmaker, DeclarativeBase, Mapped, mapped_column
 
 from hoops_warlock.auth import AccessTokenGrant
+from hoops_warlock.util.log import logger
 
 
 DB_URL = 'sqlite:///./app.db'
@@ -30,10 +25,9 @@ def get_utc_timestamp() -> datetime:
 class Base(DeclarativeBase):
     created_at: Mapped[datetime] = mapped_column(DateTime, doc='Creation timestamp', default=get_utc_timestamp)
     updated_at: Mapped[datetime] = mapped_column(DateTime, doc='Last update timestamp', default=get_utc_timestamp, onupdate=get_utc_timestamp)
-    pass
 
-    def save(self):
-        session.add(self)
+    def save(self) -> Self:
+        session.merge(self)
         session.commit()
         session.refresh(self)
         return self
@@ -41,6 +35,26 @@ class Base(DeclarativeBase):
 class GUIDBase(Base):
     __abstract__ = True
     id: Mapped[str] = mapped_column(String, primary_key=True, index=True, doc='GUID')
+
+    @classmethod
+    def get_by_id(cls, id: str) -> Optional[Self]:
+        return session.query(cls).filter(cls.id == id).first()
+    
+    @classmethod
+    def from_id(cls, id: str) -> Self:
+        if (o := cls.get_by_id(id)) is not None:
+            return o
+        else:
+            return cls(id=id)
+
+    # def add_or_update(self) -> Self:
+    #     if (existing := self.get_by_id(self.id)) is not None:
+    #         logger.debug(f'Updating existing {self.__class__.__name__}: {self.id}')
+    #         self.created_at = existing.created_at
+    #     session.merge(self)
+    #     session.commit()
+    #     session.refresh(self)
+    #     return self
 
 class User(GUIDBase):
     __tablename__ = 'users'

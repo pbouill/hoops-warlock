@@ -1,17 +1,16 @@
 import logging
 from typing import Optional
-from contextlib import asynccontextmanager
 
-import ngrok
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from authlib.integrations.base_client.errors import InvalidTokenError, MissingTokenError
-from starlette.middleware.sessions import SessionMiddleware
+
 
 from hoops_warlock.errors import InvalidSessionError
 from hoops_warlock.agent import Agent
-from hoops_warlock.users import User, get_user_by_id, update_user
-from hoops_warlock.config import NGROK_ENDPOINT, NGROK_AUTHTOKEN, PORT, SESSION_KEY
+from hoops_warlock.users import User
+from hoops_warlock.config import NGROK_ENDPOINT, PORT
+from hoops_warlock.web import configure_app
 from hoops_warlock.util.log import logger
 
 
@@ -22,18 +21,8 @@ CALLBACK_ROUTE = "oauth2"
 REDIRECT_URI = f'https://{NGROK_ENDPOINT}/{CALLBACK_ROUTE}'
 
 
-@asynccontextmanager
-async def lifespan(app: FastAPI):
-    logger.info("Setting up ngrok tunnel...")
-    listener: ngrok.Listener = await ngrok.forward(addr=PORT, authtoken=NGROK_AUTHTOKEN, domain=NGROK_ENDPOINT)  # type: ignore
-    logger.info(f'ngrok tunnel URL: {listener.url()}')
-    yield
-    logger.info("Tearing down ngrok tunnel...")
-    await ngrok.disconnect()  # type: ignore
-
-
-app = FastAPI(lifespan=lifespan, debug=True)
-app.add_middleware(SessionMiddleware, secret_key=SESSION_KEY)
+app = FastAPI(debug=True)
+configure_app(app)
 
 def log_request_info(request: Request):
     logger.debug(f'query params: {request.query_params}')
@@ -50,7 +39,9 @@ async def root(request: Request):
         await agent.ensure_active_token()
         logger.debug(f'User is logged in. {agent=}')
         guid = await agent.get_user_guid()
-        user = User(id=guid, token=agent.token, code_verifier=agent.code_verifier)
+        user = User.from_id(id=guid)
+        user.token = agent.token
+        user.code_verifier = agent.code_verifier
         user.save()
         return user.id
     except InvalidSessionError as ise:
