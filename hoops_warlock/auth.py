@@ -7,6 +7,11 @@ from hoops_warlock.util.log import logger
 
 _T = TypeVar('_T')
 
+
+'''
+see: https://developer.yahoo.com/oauth2/guide/flows_authcode/
+'''
+
 class AccessTokenGrant(OAuth2Token):
     def get_value_ensure_type(self, key: str, type_: type[_T]) -> _T:
         v = self.get(key)
