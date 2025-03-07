@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 
 from sqlalchemy import (
     String,
+    Boolean,
     DateTime,
     JSON,
     create_engine,
@@ -47,17 +48,10 @@ class GUIDBase(Base):
         else:
             return cls(id=id)
 
-    # def add_or_update(self) -> Self:
-    #     if (existing := self.get_by_id(self.id)) is not None:
-    #         logger.debug(f'Updating existing {self.__class__.__name__}: {self.id}')
-    #         self.created_at = existing.created_at
-    #     session.merge(self)
-    #     session.commit()
-    #     session.refresh(self)
-    #     return self
-
-class User(GUIDBase):
+class UserRecord(GUIDBase):
     __tablename__ = 'users'
+    email: Mapped[Optional[str]] = mapped_column(String, doc='User email')
+    email_verified: Mapped[Optional[bool]] = mapped_column(Boolean, doc='User email verified')
     token: Mapped[Optional[dict]] = mapped_column(JSON, doc='OAuth2 token json')
     code_verifier: Mapped[Optional[str]] = mapped_column(String, doc='OAuth2 code verifier')
 
