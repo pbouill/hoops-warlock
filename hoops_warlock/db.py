@@ -38,7 +38,8 @@ class Base(DeclarativeBase):
     
 class GUIDBase(Base):
     __abstract__ = True
-    id: Mapped[str] = mapped_column(String, primary_key=True, index=True, doc='GUID')
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, index=True, doc='GUID', sort_order=-1)
 
     @classmethod
     def get_by_id(cls, id: str) -> Optional[Self]:
@@ -53,6 +54,7 @@ class GUIDBase(Base):
 
 class UserRecord(GUIDBase):
     __tablename__ = 'users'
+
     email: Mapped[Optional[str]] = mapped_column(String, doc='User email')
     email_verified: Mapped[Optional[bool]] = mapped_column(Boolean, doc='User email verified')
     token: Mapped[Optional[dict]] = mapped_column(JSON, doc='OAuth2 token json')
