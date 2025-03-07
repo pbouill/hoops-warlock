@@ -3,12 +3,12 @@ from typing import Optional
 
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
-from authlib.integrations.base_client.errors import InvalidTokenError, MissingTokenError
+from authlib.integrations.base_client.errors import InvalidTokenError, MissingTokenError, OAuthError
 
 
-from hoops_warlock.errors import InvalidSessionError
+from hoops_warlock.errors import InvalidSessionError, APIError
 from hoops_warlock.agent import Agent
-from hoops_warlock.users import User
+from hoops_warlock.users import UserRecord
 from hoops_warlock.config import NGROK_ENDPOINT, PORT
 from hoops_warlock.web import configure_app
 from hoops_warlock.util.log import logger
@@ -25,10 +25,11 @@ app = FastAPI(debug=True)
 configure_app(app)
 
 def log_request_info(request: Request):
-    logger.debug(f'query params: {request.query_params}')
-    logger.debug(f'headers: {request.headers}')
-    logger.debug(f'cookies: {request.cookies}')
-    logger.debug('session:\n'+'\n'.join(f'  {k}: {v}' for k, v in request.session.items()))
+    pass
+    # logger.debug(f'query params: {request.query_params}')
+    # logger.debug(f'headers: {request.headers}')
+    # logger.debug(f'cookies: {request.cookies}')
+    # logger.debug('session:\n'+'\n'.join(f'  {k}: {v}' for k, v in request.session.items()))
 
 @app.get("/")
 async def root(request: Request):
@@ -38,18 +39,17 @@ async def root(request: Request):
         agent = Agent.from_session(session=request.session)
         await agent.ensure_active_token()
         logger.debug(f'User is logged in. {agent=}')
-        guid = await agent.get_user_guid()
-        user = User.from_id(id=guid)
-        user.token = agent.token
-        user.code_verifier = agent.code_verifier
-        user.save()
-        return user.id
+        user = await agent.get_user_record()
+        return HTMLResponse(f'Hello, {user.email}!')
     except InvalidSessionError as ise:
         logger.info(f'Invalid session found. Redirecting to /authorize. {ise}')
     except InvalidTokenError as ite:
         logger.info(f'Invalid token found in session. Redirecting to /authorize. {ite}')
     except MissingTokenError as mte:
         logger.info(f'Missing token found in session. Redirecting to /authorize. {mte}')
+    except OAuthError as oe:
+        logger.warning(f'OAuth error. Redirecting to /authorize. {oe}')
+    request.session.clear()
     return RedirectResponse(f'/authorize')  
 
 @app.get("/authorize")
