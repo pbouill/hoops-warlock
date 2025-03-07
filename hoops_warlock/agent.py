@@ -117,15 +117,16 @@ class Agent:
         try:
             user_info = await UserInfo.from_client(client=self.oauth)
             logger.debug(f'{user_info=}')
-            user = UserRecord.from_id(id=user_info.sub)
-            user.email = user_info.email
-            user.token = self.token
-            user.code_verifier = self.code_verifier
-            user.save()
-            return user
         except Exception as e:
-            logger.error(f'Error getting user info. {e}')
-            raise OAuthError(f'Error getting user guid. {e}') from e
+            err_str = f'Error getting user info. {e}'
+            logger.error(err_str)
+            raise OAuthError(err_str) from e
+        user = UserRecord.from_id(id=user_info.sub)
+        user.email = user_info.email
+        user.token = self.token
+        user.code_verifier = self.code_verifier
+        user.save()
+        return user
         
     
     async def get_games(self, game_keys: str = 'nfl'):

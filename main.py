@@ -8,7 +8,7 @@ from authlib.integrations.base_client.errors import InvalidTokenError, MissingTo
 
 from hoops_warlock.errors import InvalidSessionError, APIError
 from hoops_warlock.agent import Agent
-from hoops_warlock.users import UserRecord
+# from hoops_warlock.users import UserRecord
 from hoops_warlock.config import NGROK_ENDPOINT, PORT
 from hoops_warlock.web import configure_app
 from hoops_warlock.util.log import logger
@@ -24,17 +24,9 @@ REDIRECT_URI = f'https://{NGROK_ENDPOINT}/{CALLBACK_ROUTE}'
 app = FastAPI(debug=True)
 configure_app(app)
 
-def log_request_info(request: Request):
-    pass
-    # logger.debug(f'query params: {request.query_params}')
-    # logger.debug(f'headers: {request.headers}')
-    # logger.debug(f'cookies: {request.cookies}')
-    # logger.debug('session:\n'+'\n'.join(f'  {k}: {v}' for k, v in request.session.items()))
 
 @app.get("/")
 async def root(request: Request):
-    log_request_info(request)
-
     try:
         agent = Agent.from_session(session=request.session)
         await agent.ensure_active_token()
@@ -54,7 +46,6 @@ async def root(request: Request):
 
 @app.get("/authorize")
 async def authorize(request: Request):
-    log_request_info(request)
     agent = Agent()
     auth_url = agent.create_authorization_url()
     agent.store_in_session(request=request)
@@ -64,7 +55,6 @@ async def authorize(request: Request):
 
 @app.get(f"/{CALLBACK_ROUTE}", response_class=HTMLResponse)
 async def callback(request: Request, code: Optional[str] = None):
-    log_request_info(request)
     if code is not None:
         logger.debug(f'code is: {code}')
         agent = Agent.from_session(session=request.session)

@@ -28,7 +28,10 @@ class Base(DeclarativeBase):
     updated_at: Mapped[datetime] = mapped_column(DateTime, doc='Last update timestamp', default=get_utc_timestamp, onupdate=get_utc_timestamp)
 
     def save(self) -> Self:
-        session.merge(self)
+        if self not in session:
+            session.add(self)
+        else:
+            session.merge(self)
         session.commit()
         session.refresh(self)
         return self
