@@ -1,8 +1,8 @@
 from .base import Resource, Collection
 from .user import User, Users
 from .game import Game, Games
-# from .league import League, Leagues
-# from .team import Team, Teams
+from .league import League, Leagues
+from .team import Team, Teams
 # from .player import Player, Players
 # from .roster import Roster, Rosters
 # from .matchup import Matchup, Matchups
@@ -16,8 +16,8 @@ YAHOO_CONTENT_KEY = 'fantasy_content'
 YAHOO_ERROR_KEY = 'error'
 YAHOO_ERROR_DESC_KEY = 'description'
 
-ALL_RESOURCES: set[type[Resource]] = {User, Game} #, League, Team, Player, Roster, Matchup, Stat, Transaction}
-ALL_COLLECTIONS: set[type[Collection]] = {Users, Games} #, Leagues, Teams, Players, Rosters, Matchups, Stats, Transactions}
+ALL_RESOURCES: set[type[Resource]] = {User, Game, League, Team} #, Player, Roster, Matchup, Stat, Transaction}
+ALL_COLLECTIONS: set[type[Collection]] = {Users, Games, Leagues, Teams} #, Players, Rosters, Matchups, Stats, Transactions}
 
 def get_resource_cls(name: str) -> type[Resource]:
     for cls in ALL_RESOURCES:
