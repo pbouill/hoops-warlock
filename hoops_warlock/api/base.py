@@ -1,8 +1,9 @@
-from typing import Self, Optional
-from pydantic import BaseModel
+from typing import Self, Optional, Any
+from pydantic import BaseModel, model_validator
 from typing import TypeVar, Generic, Iterator, get_origin, get_args
 
 from hoops_warlock.errors import APIError
+from hoops_warlock.util.find import find_key
 
 
 class APIData:
@@ -12,9 +13,21 @@ class APIData:
         if (d := data.get(key, None)) is None:
             raise APIError(f'[{cls.__name__}] Invalid data. {data=} does not contain the key {key}.')
         return d
+    
+
+class ResourceData(APIData, BaseModel):
+    @model_validator(mode='before')
+    @classmethod
+    def unwrap_if_needed(cls, data: Any) -> Any:
+        print(f'{cls=} unwrapping data {data=}')
+        if isinstance(data, dict) and len(data) == 1:
+            if (k := find_key(cls.__name__, data.keys())) is not None:
+                data = data[k]
+                print(f'{cls=} unwrapped data {data=}')
+        return data
 
 
-class Resource(APIData, BaseModel):
+class Resource(ResourceData):
     @classmethod
     def get_cls_data(cls, data: dict, key: Optional[str] = None) -> list:
         key = key or cls.__name__.lower()
@@ -23,7 +36,7 @@ class Resource(APIData, BaseModel):
         return d
     
     @classmethod
-    def from_data(cls, data: list[dict]) -> tuple[Self, list[dict] | None]:
+    def from_data(cls, data: list[dict | list]) -> tuple[Self, list[dict | list] | None]:
         '''
         Return a tuple of the resource instance and the remaining data to be parsed.
         '''
@@ -31,7 +44,14 @@ class Resource(APIData, BaseModel):
             raise ValueError(f'[{cls.__name__}] Invalid data. {data=} is not an instance of {list}.')
         if not (data_len := len(data)) > 0:
             raise ValueError(f'[{cls.__name__}] Invalid data. {data=} is empty.')
-        o = cls.model_validate(data[0])
+        if not isinstance(kwargs := data[0], dict):
+            if not isinstance(kwargs, list):
+                raise ValueError(f'[{cls.__name__}] Invalid data. {kwargs=} is not an instance of {dict} or {list}.')
+            kwargs = {}
+            for i in data[0]:
+                if isinstance(i, dict):
+                    kwargs.update(i)
+        o = cls.model_validate(kwargs)
         if data_len == 1:
             return o, None
         return o, data[1:]
