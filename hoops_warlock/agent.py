@@ -1,4 +1,4 @@
-from typing import Self, Optional, Iterable, Any
+from typing import Self, Optional, Iterable, TypeAlias, Any
 import secrets
 from authlib.oauth2.rfc6749.wrappers import OAuth2Token
 from authlib.integrations.httpx_client import AsyncOAuth2Client
@@ -7,10 +7,13 @@ from httpx import Response
 from fastapi import Request
 
 from hoops_warlock.enums import SessionKeys
-from hoops_warlock.errors import InvalidSessionError, APIError
+from hoops_warlock.errors import InvalidSessionError
 from hoops_warlock.config import YAHOO_CLIENT_ID, NGROK_ENDPOINT, YAHOO_LEAGUE_ID
 from hoops_warlock.auth import AccessTokenGrant
-from hoops_warlock.api import UserInfo, Users, parse_resp_json, YAHOO_API_BASE_URL
+from hoops_warlock.api import YAHOO_API_BASE_URL, Game, Games, get_resource_or_collection_cls
+from hoops_warlock.api.base import APIData, Collection, Resource
+from hoops_warlock.api.query import Query
+from hoops_warlock.api.user import UserInfo
 from hoops_warlock.db import UserRecord
 from hoops_warlock.util.log import logger
 
@@ -26,6 +29,12 @@ YAHOO_OAUTH_ACCESS_TOKEN_URL = f'{YAHOO_AUTH_BASE_URL}/get_token'
 YAHOO_REDIRECT_URI = f'https://{NGROK_ENDPOINT}/oauth2'
 
 
+# ResourceNone: TypeAlias = tuple[Resource, None]
+SubResource: TypeAlias = tuple[Resource, list | None]
+ResourceIterTuple: TypeAlias = tuple[Resource, list[SubResource] | None]
+# ResourceSubresource: TypeAlias = tuple[Resource, list[tuple[Resource, Self] | None] | None]
+# ResourceIter: TypeAlias = tuple[]
+
 class Agent:
     def __init__(
         self, 
@@ -35,11 +44,12 @@ class Agent:
     ) -> None:
         self.league_id = league_id
         self.code_verifier = code_verifier or secrets.token_urlsafe(32)
-        self.oauth = AsyncOAuth2Client(
+        self.client = AsyncOAuth2Client(
             client_id=YAHOO_CLIENT_ID,
             base_url=YAHOO_API_BASE_URL,
             redirect_uri=YAHOO_REDIRECT_URI, #add redirect_URI
             token=token,
+            token_endpoint=YAHOO_OAUTH_ACCESS_TOKEN_URL,
             code_challenge_method='S256',
             state=token.state if token is not None else None,
             headers={'Accept': 'application/json'},
@@ -73,22 +83,21 @@ class Agent:
     
     @property
     def token(self) -> Optional[AccessTokenGrant]:
-        if (token := self.oauth.token) is None:
+        if (token := self.client.token) is None:
             return None
         return AccessTokenGrant.from_dict(token)
     
     @property
     def state(self) -> Optional[str]:
-        return self.oauth.state
+        return self.client.state
 
     def store_in_session(self, request: Request):
         request.session[SessionKeys.CODE_VERIFIER] = self.code_verifier
         request.session[SessionKeys.OAUTH2TOKEN] = self.token
         
-
     def create_authorization_url(self, **kwargs) -> str:
         logger.debug(f'creating authorization url. {self.state=}')
-        authorization_url, self.oauth.state = self.oauth.create_authorization_url(
+        authorization_url, self.client.state = self.client.create_authorization_url(
             url=YAHOO_OAUTH_AUTH_URL,
             state=self.state,
             code_verifier=self.code_verifier,
@@ -100,7 +109,7 @@ class Agent:
     
     async def fetch_token(self, code: str) -> OAuth2Token:
         logger.debug(f'fetching token. {code=}')
-        return await self.oauth.fetch_token(
+        return await self.client.fetch_token(
             url=YAHOO_OAUTH_ACCESS_TOKEN_URL,
             code=code,
             code_verifier=self.code_verifier
@@ -110,27 +119,75 @@ class Agent:
         token = self.token
         if token is None:
             raise MissingTokenError(f'Missing token.')
-        await self.oauth.ensure_active_token(self.token)
+        await self.client.ensure_active_token(self.token)   
 
+    async def refresh_token(self) -> OAuth2Token:
+        return await self.client.refresh_token()
 
     async def get_user_record(self) -> UserRecord:
         try:
-            user_info = await UserInfo.from_client(client=self.oauth)
+            user_info = await UserInfo.from_client(client=self.client)
             logger.debug(f'{user_info=}')
         except Exception as e:
             err_str = f'Error getting user info. {e}'
             logger.error(err_str)
             raise OAuthError(err_str) from e
-        user = UserRecord.from_id(id=user_info.sub)
+        user = user_info.update_user_record()
         user.email = user_info.email
         user.token = self.token
         user.code_verifier = self.code_verifier
         user.save()
         return user
-        
+
+    async def get(self, uri: str, params: Optional[dict[str, Any]] = None) -> Response:
+        '''
+        Convience method for testing...
+        '''
+        if params is None:
+            params = {'format': 'json'}
+        elif not 'format' in params:
+            params['format'] = 'json'
+        return await self.client.get(uri, params=params)
     
+    async def exec_query(self, query: Query) -> dict:
+        return await query.exec(client=self.client)
+    
+    @staticmethod
+    def iter_apidata(data: dict) -> Iterable[tuple[Resource, list[ResourceIterTuple] | None]]:
+        subresources: list[ResourceIterTuple]
+        for k, v in data.items():
+            try:
+                cls = get_resource_or_collection_cls(k)
+                print(f'{cls=}')
+            except KeyError as ke:
+                logger.warning(ke)
+                continue
+            if issubclass(cls, Collection):
+                print(f'{cls=} is an subclass of {Collection}')
+                for r, remaining_data_list in cls.iter_resource(data=v):
+                    if remaining_data_list is None:
+                        yield r, None
+                    else:
+                        subresources = []
+                        for sr_dict in remaining_data_list:
+                            for sr_iter in Agent.iter_apidata(data=sr_dict):
+                                subresources.append(sr_iter)
+                        yield r, subresources
+            elif issubclass(cls, Resource):
+                print(f'{cls=} is an subclass of {Resource}')
+                r, remaining_data_list = cls.from_data(data=v)
+                if remaining_data_list is None:
+                    yield r, None
+                else:
+                    subresources = []
+                    for sr_dict in remaining_data_list:
+                        subresources.append(tuple(list(Agent.iter_apidata(data=sr_dict))))  # type: ignore
+                    yield r, subresources
+
+
     async def get_games(self, game_keys: str = 'nfl'):
-        resp = await self.oauth.get('/games;game_keys=nfl', params={'format': 'json'})
+        resp = await self.client.get('/games;game_keys=nfl', params={'format': 'json'})
         data = resp.json()
         return data
+
 
