@@ -154,7 +154,8 @@ class Agent:
     
     @staticmethod
     def iter_apidata(data: dict) -> Iterable[tuple[Resource, list[ResourceIterTuple] | None]]:
-        subresources: list[ResourceIterTuple]
+        if data is None:
+            return
         for k, v in data.items():
             try:
                 cls = get_resource_or_collection_cls(k)
@@ -175,14 +176,17 @@ class Agent:
                         yield r, subresources
             elif issubclass(cls, Resource):
                 print(f'{cls=} is an subclass of {Resource}')
-                r, remaining_data_list = cls.from_data(data=v)
-                if remaining_data_list is None:
-                    yield r, None
-                else:
-                    subresources = []
-                    for sr_dict in remaining_data_list:
-                        subresources.append(tuple(list(Agent.iter_apidata(data=sr_dict))))  # type: ignore
-                    yield r, subresources
+                r, remaining_data_list = cls.from_data(data=v)  # type: ignore
+                subresources = None
+                if isinstance(remaining_data_list, list):
+                    if len(remaining_data_list) > 0:
+                        subresources = []
+                        for sr_dict in remaining_data_list:
+                            for sr_iter in Agent.iter_apidata(data=sr_dict):
+                                subresources.append(sr_iter)
+                yield r, subresources
+            else:
+                raise ValueError(f'Invalid class. {cls=}')
 
 
     async def get_games(self, game_keys: str = 'nfl'):
