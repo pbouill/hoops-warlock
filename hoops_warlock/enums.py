@@ -17,3 +17,19 @@ class GameCodes(StrEnum):
     NBA = 'nba'
     NFL = 'nfl'
     NHL = 'nhl'
+
+class DraftStatus(StrEnum):
+    POST_DRAFT = 'postdraft'
+
+class ScoringTypes(StrEnum):
+    HEAD = 'head'
+    HEADONE = 'headone'
+
+class CoverageTypes(StrEnum):
+    WEEK = 'week'
+
+class FeloTiers(StrEnum):
+    BRONZE = 'bronze'
+    SILVER = 'silver'
+    GOLD = 'gold'
+    PLATINUM = 'platinum'
