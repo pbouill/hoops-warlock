@@ -19,8 +19,8 @@ class Game(Resource):
     is_game_over: bool
     is_offseason: bool
 
-    def save(self) -> GameRecord:
-        return GameRecord.create_or_update_from_model(id=self.game_key, model=self)
+    def update_game_record(self) -> GameRecord:
+        return GameRecord.create_or_update_from_model(primary_key=self.game_key, model=self)
         
 
 

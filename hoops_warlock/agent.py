@@ -132,12 +132,15 @@ class Agent:
             err_str = f'Error getting user info. {e}'
             logger.error(err_str)
             raise OAuthError(err_str) from e
-        user = user_info.update_user_record()
-        user.email = user_info.email
-        user.token = self.token
-        user.code_verifier = self.code_verifier
-        user.save()
-        return user
+        logger.info(f'updating user record...')
+        user_record = user_info.update_user_record()
+        # user.email = user_info.email
+        user_record.token = self.token
+        user_record.code_verifier = self.code_verifier
+        logger.info(f'UserInfo: {user_info}')
+        logger.info(f'UserRecord: {user_record.to_dict()}')
+        user_record.save()
+        return user_record
 
     async def get(self, uri: str, params: Optional[dict[str, Any]] = None) -> Response:
         '''

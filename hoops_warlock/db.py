@@ -90,7 +90,6 @@ class Base(DeclarativeBase):
         return syn_dict
     
     @hybrid_property
-    @abstractmethod
     def primary_key(self) -> Any:
         k = tuple(getattr(self, column.name) for column in self.__table__.primary_key)
         return k[0] if len(k) == 1 else k
@@ -128,6 +127,7 @@ class Base(DeclarativeBase):
                 column_dict |= pk
             logger.info(f'creating a new instance of {cls} with {column_dict=}')
             o = cls(**column_dict)
+        o.save()
         return o
     
     @classmethod
@@ -300,7 +300,7 @@ class LeagueRecord(KeyedBase):
 class TeamRecord(KeyedBase):
     __tablename__ = 'teams'
 
-    KEY_FORMAT = '{game_id}.l.{league_id}.t.{team_id}'
+    KEY_FORMAT = LeagueRecord.KEY_FORMAT + '.t.{team_id}'
 
     # index/key columns
     team_key: Mapped[str] = mapped_column(String, primary_key=True, doc='Team key')
@@ -339,6 +339,10 @@ class TeamRecord(KeyedBase):
         if (v := self.get_key_dict().get('league_id', None)) is None:
             raise ValueError(f'Invalid key {self.id=}')
         return int(v)
+
+    @hybrid_property
+    def league_key(self) -> str:
+        return LeagueRecord.dict_to_key({'game_id': self.game_id, 'league_id': self.league_id})
     
     @hybrid_property
     def team_id(self) -> int:

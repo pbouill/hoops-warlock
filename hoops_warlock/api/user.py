@@ -24,13 +24,12 @@ class UserInfo(BaseModel):
         return cls.model_validate(resp.json())
     
     def get_user_record(self) -> UserRecord:
-        return UserRecord.from_id(id=self.sub)
+        return UserRecord.from_primary_key(primary_key=self.sub)
     
     def update_user_record(self) -> UserRecord:
         return UserRecord.create_or_update_from_model(
-            id=self.sub,
+            primary_key=self.sub,
             model=self,
-            column_name_map={'id': 'sub'},
         )
     
 
@@ -38,7 +37,7 @@ class User(Resource):
     guid: str
 
     def get_user_record(self) -> UserRecord:
-        return UserRecord.from_id(id=self.guid)
+        return UserRecord.from_primary_key(primary_key=self.guid)
 
 
 class Users(Collection[User]):

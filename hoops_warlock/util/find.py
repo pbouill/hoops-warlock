@@ -1,11 +1,11 @@
-from typing import Iterable
+from typing import Iterable, Optional
 
 def find_key(
     key: str, 
     items: Iterable[str],
     strip_chars: set[str] = {'_'},
     case_sensitive: bool = False,
-) -> str | None:
+) -> Optional[str]:
     search_items = list(items)
     for c in strip_chars:
         key = key.strip(c)

@@ -1,6 +1,7 @@
 from typing import Optional, Iterable, List
 
 from hoops_warlock.enums import CoverageTypes, ScoringTypes, FeloTiers
+from hoops_warlock.db import TeamRecord, ManagerRecord
 from hoops_warlock.api.base import ResourceData, Resource, Collection
 from hoops_warlock.api.query import Filter, Query
 from hoops_warlock.api.game import Games
@@ -19,6 +20,11 @@ class Manager(ResourceData):
     image_url: str
     felo_score: int
     felo_tier: FeloTiers
+    league_key: Optional[str] = None
+
+    def update_manager_record(self, league_key: str) -> ManagerRecord:
+        self.league_key = league_key
+        return ManagerRecord.create_or_update_from_model(primary_key=(self.manager_id, self.league_key), model=self)
 
 class RosterAdds(ResourceData):
     coverage_type: CoverageTypes
@@ -39,6 +45,13 @@ class Team(Resource):
     league_scoring_type: ScoringTypes
     has_draft_grade: bool
     managers: List[Manager]
+
+    def update_team_record(self) -> TeamRecord:
+        tr = TeamRecord.create_or_update_from_model(primary_key=self.team_key, model=self)
+        league_key = tr.league_key
+        for m in self.managers:
+            m.update_manager_record(league_key=league_key)
+        return tr
 
 
 class Teams(Collection[Team]):
