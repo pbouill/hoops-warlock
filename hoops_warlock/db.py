@@ -12,16 +12,13 @@ from sqlalchemy import (
     DateTime,
     JSON,
     ForeignKey,
-    Index,
     create_engine,
 )
 from sqlalchemy.orm import (
     sessionmaker, 
     DeclarativeBase, 
     Mapped, 
-    MappedSQLExpression,
     Synonym,
-    column_property,
     mapped_column, 
     relationship,
     validates,
@@ -33,7 +30,6 @@ from sqlalchemy.ext.hybrid import hybrid_property
 
 from hoops_warlock.auth import AccessTokenGrant
 from hoops_warlock.enums import GameTypes, GameCodes, DraftStatus, ScoringTypes, FeloTiers
-from hoops_warlock.util.find import find_key
 from hoops_warlock.util.log import logger
 
 
@@ -180,19 +176,10 @@ class Base(DeclarativeBase):
 class KeyedBase(Base):
     __abstract__ = True
     id: Synonym
-    # _id_alias: MappedSQLExpression
 
     KEY_GROUP_ATTR_REGEX: ClassVar[str] = r'\{(\w+)\}'
     KEY_GROUP_SEPARATOR: ClassVar[str] = '.'
     KEY_FORMAT: ClassVar[str]
-
-    # @hybrid_property
-    # def id(self) -> Any:
-    #     return self._id_alias
-    
-    # @id.setter
-    # def id(self, value: Any):
-    #     self._id_alias = value
 
     @validates('id')
     def validate_id(self, key, value) -> Any:
@@ -228,8 +215,8 @@ class UserRecord(Base):
     # index/key columns
     guid: Mapped[str] = mapped_column(String, primary_key=True, doc='User GUID')
     sub = synonym('guid')
-    # columns
     
+    # columns
     email: Mapped[Optional[str]] = mapped_column(String, doc='User email')
     email_verified: Mapped[Optional[bool]] = mapped_column(Boolean, doc='User email verified')
     token: Mapped[Optional[dict]] = mapped_column(JSON, doc='OAuth2 token json')
@@ -253,7 +240,6 @@ class GameRecord(KeyedBase):
     # index columns
     game_key: Mapped[str] = mapped_column(String, primary_key=True, doc='Game key')
     id = synonym('game_key')
-    # _id_alias = column_property(game_key, doc='Game key alias')
 
     # columns
     name: Mapped[str] = mapped_column(String, doc='Game name')
@@ -277,8 +263,6 @@ class LeagueRecord(KeyedBase):
     # index columns
     league_key: Mapped[str] = mapped_column(String, primary_key=True, doc='League key')
     id = synonym('league_key')
-    # game_id: Mapped[int] = mapped_column(Integer, ForeignKey('games.id'), doc='Game ID')
-    # league_id: Mapped[int] = mapped_column(Integer, doc='League ID')
 
     # columns
     name: Mapped[str] = mapped_column(String, doc='League name')
@@ -311,20 +295,6 @@ class LeagueRecord(KeyedBase):
     # game: Mapped[GameRecord] = relationship(back_populates='leagues')
     # teams: Mapped[list[TeamRecord]] = relationship(back_populates='league')
 
-    # __table_args__ = (
-    #     Index('ix_league_game_id_league_id', 'game_id', 'league_id', unique=True),
-    # )
-
-    # @classmethod
-    # def get_by_game_id_league_id(cls, game_id: int, league_id: int) -> Optional[LeagueRecord]:
-    #     return session.query(cls).filter(cls.game_id == game_id, cls.league_id == league_id).first()
-    
-    # @classmethod
-    # def from_game_id_league_id(cls, game_id: int, league_id: int) -> LeagueRecord:
-    #     if (o := cls.get_by_game_id_league_id(game_id=game_id, league_id=league_id)) is not None:
-    #         return o
-    #     else:
-    #         return cls(game_id=game_id, league_id=league_id)
     
 
 class TeamRecord(KeyedBase):
@@ -335,9 +305,6 @@ class TeamRecord(KeyedBase):
     # index/key columns
     team_key: Mapped[str] = mapped_column(String, primary_key=True, doc='Team key')
     id = synonym('team_key')
-    # game_id: Mapped[int] = mapped_column(Integer, ForeignKey('games.id'), doc='Game ID')
-    # league_id: Mapped[int] = mapped_column(Integer, ForeignKey('leagues.'), doc='League ID')
-    # team_id: Mapped[int] = mapped_column(Integer, doc='Team ID')
 
     # columns
     name: Mapped[str] = mapped_column(String, doc='Team name')
@@ -356,11 +323,6 @@ class TeamRecord(KeyedBase):
     # game: Mapped[GameRecord] = relationship()
     # league: Mapped[LeagueRecord] = relationship(back_populates='teams')
     # managers: Mapped[list[ManagerRecord]] = relationship()
-
-    # index
-    # __table_args__ = (
-    #     Index('ix_team_game_id_league_id_team_id', 'game_id', 'league_id', 'team_id', unique=True),
-    # )
 
     '''
     team_key='454.l.55080.t.5' team_id=5 name='P-Ratinfestation' url='https://basketball.fantasysports.yahoo.com/nba/55080/5' team_logos=[TeamLogo(size='large', url='https://yahoofantasysports-res.cloudinary.com/image/upload/t_s192sq/fantasy-logos/6bb4f2bb6cc1ad95db14687fd16b63f2ce1451771ccc7f3837b5f1b410faffbd.jpg')] waiver_priority=9 number_of_moves=39 number_of_trades=0 roster_adds=RosterAdds(coverage_type=<CoverageTypes.WEEK: 'week'>, coverage_value=19, value='0') clinched_playoffs=True league_scoring_type=<ScoringTypes.HEADONE: 'headone'> has_draft_grade=False managers=[Manager(manager_id=5, guid='IOFY4ZWLCCQPYUTASW3WIQBTDE', nickname='Paul', is_current_login=True, email='pbouill@gmail.com', image_url='https://s.yimg.com/ag/images/default_user_profile_pic_64sq.jpg', felo_score=571, felo_tier=<FeloTiers.BRONZE: 'bronze'>)]
@@ -388,16 +350,14 @@ class TeamRecord(KeyedBase):
 class ManagerRecord(Base):
     __tablename__ = 'managers'
 
-    # columns
-    # id: Mapped[int] = mapped_column(Integer, primary_key=True, doc='Table ID')
+    # index/key columns
     manager_id: Mapped[int] = mapped_column(Integer, primary_key=True, doc='Manager ID')
     league_key: Mapped[str] = mapped_column(String, ForeignKey('leagues.league_key'), primary_key=True, doc='League key')
+
+    # columns
     guid: Mapped[str] = mapped_column(String, ForeignKey('users.guid'), doc='User GUID')
     image_url: Mapped[Optional[str]] = mapped_column(String, doc='User image url')
     nickname: Mapped[Optional[str]] = mapped_column(String, doc='User nickname')
-    # game_id: Mapped[int] = mapped_column(Integer, ForeignKey('games.id'), doc='Game ID')
-    # league_id: Mapped[int] = mapped_column(Integer, ForeignKey('leagues.league_id'), doc='League ID')
-    # team_id: Mapped[int] = mapped_column(Integer, ForeignKey('teams.team_id'), doc='Team ID')
     felo_score: Mapped[int] = mapped_column(Integer, doc='Felo score')
     felo_tier: Mapped[FeloTiers] = mapped_column(String, doc='Felo tier')
     
@@ -406,8 +366,6 @@ class ManagerRecord(Base):
     # game: Mapped[GameRecord] = relationship()
     # league: Mapped[LeagueRecord] = relationship()
     # team: Mapped[TeamRecord] = relationship()
-
-    # index
     
 
 
