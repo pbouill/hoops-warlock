@@ -49,6 +49,7 @@ class Team(Resource):
     def update_team_record(self) -> TeamRecord:
         tr = TeamRecord.create_or_update_from_model(primary_key=self.team_key, model=self)
         league_key = tr.league_key
+        tr.save()
         for m in self.managers:
             m.update_manager_record(league_key=league_key)
         return tr
