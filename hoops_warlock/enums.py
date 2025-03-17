@@ -17,6 +17,8 @@ class GameCodes(StrEnum):
     NBA = 'nba'
     NFL = 'nfl'
     NHL = 'nhl'
+    NCAA_MENS_MARCH_MADNESS = 'yahoops'
+    NCAA_WOMENS_MARCH_MADNESS = 'whoops'
 
 class DraftStatus(StrEnum):
     POST_DRAFT = 'postdraft'
