@@ -24,37 +24,58 @@ class ResourceData(APIData, BaseModel):
             if (k := find_key(cls.__name__, data.keys())) is not None:
                 data = data[k]
                 print(f'{cls=} unwrapped data {data=}')
+        elif isinstance(data, list):
+            kwargs = {}
+            for d in data:
+                print(f'inspecting key/value {d=}')
+                if isinstance(d, list) and len(d) == 0:
+                    continue
+                if not isinstance(d, dict):
+                    raise APIError(f'[{cls.__name__}] Invalid data. {d=} is not an instance of {dict}.')
+                if not len(d) == 1:
+                    raise APIError(f'[{cls.__name__}] Invalid data. {d=} does not contain exactly one item.')
+                kwargs.update(d)
+                # else:
+                #     raise APIError(f'[{cls.__name__}] Invalid data {data=}. {d=} is not an instance of {dict} or does not contain exactly one item.')
+            data = kwargs
+            print(f'{cls=} unwrapped data {data=}')
         return data
 
 
 class Resource(ResourceData):
-    @classmethod
-    def get_cls_data(cls, data: dict, key: Optional[str] = None) -> list:
-        key = key or cls.__name__.lower()
-        if not isinstance(d := super().get_cls_data(data=data, key=key), list):
-            raise APIError(f'[{cls.__name__}] Invalid data. {d=} is not an instance of {list}.')
-        return d
+    # @classmethod
+    # def get_cls_data(cls, data: dict, key: Optional[str] = None) -> list:
+    #     key = key or cls.__name__.lower()
+    #     if not isinstance(d := super().get_cls_data(data=data, key=key), list):
+    #         raise APIError(f'[{cls.__name__}] Invalid data. {d=} is not an instance of {list}.')
+    #     return d
     
     @classmethod
     def from_data(cls, data: list[dict | list]) -> tuple[Self, list[dict | list] | None]:
         '''
         Return a tuple of the resource instance and the remaining data to be parsed.
         '''
-        if not isinstance(data, list):
-            raise ValueError(f'[{cls.__name__}] Invalid data. {data=} is not an instance of {list}.')
-        if not (data_len := len(data)) > 0:
-            raise ValueError(f'[{cls.__name__}] Invalid data. {data=} is empty.')
-        if not isinstance(kwargs := data[0], dict):
-            if not isinstance(kwargs, list):
-                raise ValueError(f'[{cls.__name__}] Invalid data. {kwargs=} is not an instance of {dict} or {list}.')
-            kwargs = {}
-            for i in data[0]:
-                if isinstance(i, dict):
-                    kwargs.update(i)
-        o = cls.model_validate(kwargs)
-        if data_len == 1:
-            return o, None
-        return o, data[1:]
+        if isinstance(data, list):
+            if not (data_len := len(data)) > 0:
+                raise ValueError(f'[{cls.__name__}] Invalid data. {data=} is empty.')
+            if not isinstance(kwargs := data[0], dict):
+                if not isinstance(kwargs, list):
+                    raise ValueError(f'[{cls.__name__}] Invalid data. {kwargs=} is not an instance of {dict}.')
+            remaining_data = data[1:] if data_len > 1 else None
+        elif isinstance(data, dict):
+            kwargs = data
+            remaining_data = None
+        else:
+            raise ValueError(f'[{cls.__name__}] Invalid data. {data=} is not an instance of {list} or {dict}.')
+        
+            # kwargs = {}
+            # for i in data[0]:
+            #     if isinstance(i, dict):
+            #         kwargs.update(i)
+        return cls.model_validate(kwargs), remaining_data
+        # if data_len == 1:
+        #     return o, None
+        # return o, data[1:]
 
 
 _R = TypeVar('_R', bound=Resource)
