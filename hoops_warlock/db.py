@@ -80,13 +80,12 @@ class Base(DeclarativeBase):
     @classmethod
     def get_synonyms(cls) -> dict[str, list[str]]:
         syn_dict: dict[str,list[str]] = {}
-        for a, v in inspect.getmembers(cls):
-            if isinstance(v, QueryableAttribute):
-                if (o := getattr(v, 'original_property', None)) is not None:
-                    if isinstance(o, Synonym):
-                        if not o.name in syn_dict:
-                            syn_dict[o.name] = []
-                        syn_dict[o.name].append(a) 
+        for a, v in inspect.getmembers_static(cls, predicate=lambda x: isinstance(x, QueryableAttribute)):
+            if (o := getattr(v, 'original_property', None)) is not None:
+                if isinstance(o, Synonym):
+                    if not o.name in syn_dict:
+                        syn_dict[o.name] = []
+                    syn_dict[o.name].append(a)
         return syn_dict
     
     @hybrid_property
@@ -309,7 +308,7 @@ class TeamRecord(KeyedBase):
     # columns
     name: Mapped[str] = mapped_column(String, doc='Team name')
     url: Mapped[str] = mapped_column(String, doc='Team url')
-    team_logo: Mapped[dict] = mapped_column(String, doc='Team logo')
+    team_logos: Mapped[list[dict]] = mapped_column(JSON, doc='Team logo')
     waiver_priority: Mapped[int] = mapped_column(Integer, doc='Waiver priority')
     number_of_moves: Mapped[int] = mapped_column(Integer, doc='Number of moves')
     number_of_trades: Mapped[int] = mapped_column(Integer, doc='Number of trades')
