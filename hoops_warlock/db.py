@@ -223,12 +223,17 @@ class UserRecord(Base):
 
     # relationships
     # leagues: Mapped[list[LeagueRecord]] = relationship()
-    # managers: Mapped[list[ManagerRecord]] = relationship()
+    managers: Mapped[list[ManagerRecord]] = relationship()
+    team_user_map: Mapped[list[TeamUsers]] = relationship()
 
     def get_token(self) -> Optional[AccessTokenGrant]:
         if (token := self.token) is None:
             return None
         return AccessTokenGrant.from_dict(token)
+    
+    @property
+    def teams(self) -> list[TeamRecord]:
+        return [tu.team for tu in self.team_user_map]
 
 
 class GameRecord(KeyedBase):
@@ -285,10 +290,18 @@ class LeagueRecord(KeyedBase):
         return int(v)
     
     @hybrid_property
+    def game_key(self) -> str:
+        return str(self.game_id)
+    
+    @hybrid_property
     def league_id(self) -> int:
         if (v := self.get_key_dict().get('league_id', None)) is None:
             raise ValueError(f'Invalid key {self.id=}')
         return int(v)
+    
+    @property
+    def game(self) -> Optional[GameRecord]:
+        return session.get(GameRecord, self.game_key)
 
     # relationships
     # game: Mapped[GameRecord] = relationship(back_populates='leagues')
@@ -316,19 +329,16 @@ class TeamRecord(KeyedBase):
     clinched_playoffs: Mapped[bool] = mapped_column(Boolean, doc='Clinched playoffs')
     league_scoring_type: Mapped[ScoringTypes] = mapped_column(String, doc='League scoring type')
     has_draft_grade: Mapped[bool] = mapped_column(Boolean, doc='Has draft grade')
-    # managers: Mapped[dict] = mapped_column(JSON, doc='Managers')
-
-    # relationships
-    # game: Mapped[GameRecord] = relationship()
-    # league: Mapped[LeagueRecord] = relationship(back_populates='teams')
-    # managers: Mapped[list[ManagerRecord]] = relationship()
-
 
     @hybrid_property
     def game_id(self) -> int:
         if (v := self.get_key_dict().get('game_id', None)) is None:
             raise ValueError(f'Invalid key {self.id=}')
         return int(v)
+    
+    @hybrid_property
+    def game_key(self) -> str:
+        return str(self.game_id)
     
     @hybrid_property
     def league_id(self) -> int:
@@ -345,18 +355,28 @@ class TeamRecord(KeyedBase):
         if (v := self.get_key_dict().get('team_id', None)) is None:
             raise ValueError(f'Invalid key {self.id=}')
         return int(v)
+
+    @property
+    def league(self) -> Optional[LeagueRecord]:
+        return session.get(LeagueRecord, self.league_key)
+
+    @property
+    def game(self) -> Optional[GameRecord]:
+        return session.get(GameRecord, self.game_key)
+    
+    @property
+    def managers(self) -> list[ManagerRecord]:
+        return session.query(ManagerRecord).filter(ManagerRecord.league_key == self.league_key).all()
     
 
 class ManagerRecord(Base):
     __tablename__ = 'managers'
 
     # index/key columns
-    # manager_id: Mapped[int] = mapped_column(Integer, primary_key=True, doc='Manager ID')
     guid: Mapped[str] = mapped_column(String, ForeignKey('users.guid'), primary_key=True, doc='User GUID')
     league_key: Mapped[str] = mapped_column(String, ForeignKey('leagues.league_key'), primary_key=True, doc='League key')
 
     # columns
-    # guid: Mapped[str] = mapped_column(String, ForeignKey('users.guid'), doc='User GUID')
     image_url: Mapped[Optional[str]] = mapped_column(String, doc='User image url')
     nickname: Mapped[Optional[str]] = mapped_column(String, doc='User nickname')
     felo_score: Mapped[int] = mapped_column(Integer, doc='Felo score')
@@ -364,16 +384,18 @@ class ManagerRecord(Base):
     
     # relationships
     user: Mapped[UserRecord] = relationship()
-    # game: Mapped[GameRecord] = relationship()
-    # league: Mapped[LeagueRecord] = relationship()
-    # team: Mapped[TeamRecord] = relationship()
+    league: Mapped[LeagueRecord] = relationship()
+
+    @property
+    def game(self) -> Optional[GameRecord]:
+        return self.league.game
 
 
-class TeamManagers(Base):
+class TeamUsers(Base):
     __tablename__ = 'team_managers'
 
     # index/key columns
-    guid: Mapped[str] = mapped_column(Integer, ForeignKey('managers.guid'), primary_key=True, doc='Manager GUID')
+    guid: Mapped[str] = mapped_column(Integer, ForeignKey('users.guid'), primary_key=True, doc='User/Manager GUID')
     team_key: Mapped[str] = mapped_column(String, ForeignKey('teams.team_key'), primary_key=True, doc='Team key')
     
 
@@ -382,7 +404,19 @@ class TeamManagers(Base):
 
     # relationships
     team: Mapped[TeamRecord] = relationship()
-    manager: Mapped[ManagerRecord] = relationship()
+    user: Mapped[UserRecord] = relationship()
+
+    @property
+    def league(self) -> Optional[LeagueRecord]:
+        return self.team.league
+    
+    @property
+    def league_key(self) -> str:
+        return self.team.league_key
+
+    @property
+    def manager(self) -> Optional[ManagerRecord]:
+        return session.query(ManagerRecord).get({'guid': self.guid, 'league_key': self.league_key})
 
     
 
