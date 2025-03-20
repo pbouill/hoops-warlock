@@ -1,10 +1,11 @@
 from typing import Optional, Iterable, List
 
 from hoops_warlock.enums import CoverageTypes, ScoringTypes, FeloTiers
-from hoops_warlock.db import TeamRecord, ManagerRecord
+from hoops_warlock.db import TeamRecord, ManagerRecord, TeamManagers
 from hoops_warlock.api.base import ResourceData, Resource, Collection
 from hoops_warlock.api.query import Filter, Query
 from hoops_warlock.api.game import Games
+from hoops_warlock.util.log import logger
 
 
 class TeamLogo(ResourceData):
@@ -24,7 +25,7 @@ class Manager(ResourceData):
 
     def update_manager_record(self, league_key: str) -> ManagerRecord:
         self.league_key = league_key
-        return ManagerRecord.create_or_update_from_model(primary_key=(self.manager_id, self.league_key), model=self)
+        return ManagerRecord.create_or_update_from_model(primary_key=(self.guid, self.league_key), model=self)
 
 class RosterAdds(ResourceData):
     coverage_type: CoverageTypes
@@ -52,6 +53,9 @@ class Team(Resource):
         tr.save()
         for m in self.managers:
             m.update_manager_record(league_key=league_key)
+            tm = TeamManagers.from_primary_key(primary_key=(m.guid, self.team_key))
+            tm.save()
+            logger.debug(f'{tm=}')
         return tr
 
 
