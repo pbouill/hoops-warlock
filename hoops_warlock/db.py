@@ -323,9 +323,6 @@ class TeamRecord(KeyedBase):
     # league: Mapped[LeagueRecord] = relationship(back_populates='teams')
     # managers: Mapped[list[ManagerRecord]] = relationship()
 
-    '''
-    team_key='454.l.55080.t.5' team_id=5 name='P-Ratinfestation' url='https://basketball.fantasysports.yahoo.com/nba/55080/5' team_logos=[TeamLogo(size='large', url='https://yahoofantasysports-res.cloudinary.com/image/upload/t_s192sq/fantasy-logos/6bb4f2bb6cc1ad95db14687fd16b63f2ce1451771ccc7f3837b5f1b410faffbd.jpg')] waiver_priority=9 number_of_moves=39 number_of_trades=0 roster_adds=RosterAdds(coverage_type=<CoverageTypes.WEEK: 'week'>, coverage_value=19, value='0') clinched_playoffs=True league_scoring_type=<ScoringTypes.HEADONE: 'headone'> has_draft_grade=False managers=[Manager(manager_id=5, guid='IOFY4ZWLCCQPYUTASW3WIQBTDE', nickname='Paul', is_current_login=True, email='pbouill@gmail.com', image_url='https://s.yimg.com/ag/images/default_user_profile_pic_64sq.jpg', felo_score=571, felo_tier=<FeloTiers.BRONZE: 'bronze'>)]
-    '''
 
     @hybrid_property
     def game_id(self) -> int:
@@ -354,21 +351,39 @@ class ManagerRecord(Base):
     __tablename__ = 'managers'
 
     # index/key columns
-    manager_id: Mapped[int] = mapped_column(Integer, primary_key=True, doc='Manager ID')
+    # manager_id: Mapped[int] = mapped_column(Integer, primary_key=True, doc='Manager ID')
+    guid: Mapped[str] = mapped_column(String, ForeignKey('users.guid'), primary_key=True, doc='User GUID')
     league_key: Mapped[str] = mapped_column(String, ForeignKey('leagues.league_key'), primary_key=True, doc='League key')
 
     # columns
-    guid: Mapped[str] = mapped_column(String, ForeignKey('users.guid'), doc='User GUID')
+    # guid: Mapped[str] = mapped_column(String, ForeignKey('users.guid'), doc='User GUID')
     image_url: Mapped[Optional[str]] = mapped_column(String, doc='User image url')
     nickname: Mapped[Optional[str]] = mapped_column(String, doc='User nickname')
     felo_score: Mapped[int] = mapped_column(Integer, doc='Felo score')
     felo_tier: Mapped[FeloTiers] = mapped_column(String, doc='Felo tier')
     
     # relationships
-    # user: Mapped[UserRecord] = relationship(back_populates=)
+    user: Mapped[UserRecord] = relationship()
     # game: Mapped[GameRecord] = relationship()
     # league: Mapped[LeagueRecord] = relationship()
     # team: Mapped[TeamRecord] = relationship()
+
+
+class TeamManagers(Base):
+    __tablename__ = 'team_managers'
+
+    # index/key columns
+    guid: Mapped[str] = mapped_column(Integer, ForeignKey('managers.guid'), primary_key=True, doc='Manager GUID')
+    team_key: Mapped[str] = mapped_column(String, ForeignKey('teams.team_key'), primary_key=True, doc='Team key')
+    
+
+    # columns
+    is_error: Mapped[bool] = mapped_column(Boolean, doc='User may not have access to this team (e.g. API errors)', default=False)
+
+    # relationships
+    team: Mapped[TeamRecord] = relationship()
+    manager: Mapped[ManagerRecord] = relationship()
+
     
 
 
