@@ -1,7 +1,7 @@
 from typing import Optional, Iterable, List
 
 from hoops_warlock.enums import CoverageTypes, ScoringTypes, FeloTiers
-from hoops_warlock.db import TeamRecord, ManagerRecord, TeamManagers
+from hoops_warlock.db import TeamRecord, ManagerRecord, TeamUsers
 from hoops_warlock.api.base import ResourceData, Resource, Collection
 from hoops_warlock.api.query import Filter, Query
 from hoops_warlock.api.game import Games
@@ -53,7 +53,7 @@ class Team(Resource):
         tr.save()
         for m in self.managers:
             m.update_manager_record(league_key=league_key)
-            tm = TeamManagers.from_primary_key(primary_key=(m.guid, self.team_key))
+            tm = TeamUsers.from_primary_key(primary_key=(m.guid, self.team_key))
             tm.save()
             logger.debug(f'{tm=}')
         return tr
