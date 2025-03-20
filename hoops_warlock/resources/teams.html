@@ -1,0 +1,24 @@
+{% if managed_teams %}
+  <h2>Teams You Manage:</h2>
+  <ul>
+    {% for team in managed_teams %}
+      <li>
+        <a href="{{ team.url }}">{{ team.name }}</a>
+        {% if team.team_logos and team.team_logos|length > 0 %}
+          <img src="{{ team.team_logos[0].url }}" alt="{{ team.name }} Logo" style="max-height: 50px;">
+        {% endif %}
+        <p>Waiver Priority: {{ team.waiver_priority }}</p>
+        <p>Moves: {{ team.number_of_moves }}</p>
+        <p>Trades: {{ team.number_of_trades }}</p>
+        <p>Clinched Playoffs: {{ team.clinched_playoffs }}</p>
+        <p>Scoring Type: {{ team.league_scoring_type }}</p>
+        <p>Draft Grade: {% if team.has_draft_grade %}Yes{% else %}No{% endif %}</p>
+        {% if team.roster_adds %}
+          <p>Roster Adds: {{ team.roster_adds }}</p>
+        {% endif %}
+      </li>
+    {% endfor %}
+  </ul>
+{% else %}
+  <p>You are not currently managing any teams.</p>
+{% endif %}
