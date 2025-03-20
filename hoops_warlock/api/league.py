@@ -24,15 +24,14 @@ class League(Resource):
     end_week: int
     is_finished: bool
 
-    def save(self) -> LeagueRecord:
-        return LeagueRecord.create_or_update_from_model(id=self.league_key, model=self)
+    def update_league_record(self) -> LeagueRecord:
+        return LeagueRecord.create_or_update_from_model(primary_key=self.league_key, model=self)
     
 
 class Leagues(Collection[League]):
     @classmethod
     def get_current_user_leagues_query(
         cls,
-        # current_user: bool = True,
         # only_available: bool = True,
         filters: Optional[Iterable[Filter]] = None,
     ) -> Query:
