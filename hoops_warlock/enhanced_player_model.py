@@ -243,13 +243,15 @@ class EnhancedPlayerModel:
         if self.model is None:
             raise RuntimeError('Model not trained')
         
-        # Build features
+        # Build features (same as training)
         df = self._build_features(df)
         df = self._add_teammate_context(df)
         df = self._add_opponent_context(df)
         
-        # Get last row
+        # Get last row (most recent game)
         last_row = df.iloc[-1:]
+        
+        # Only use the exact features from training
         X = last_row[self.feature_cols].values
         X_scaled = self.scaler.transform(X)
         
