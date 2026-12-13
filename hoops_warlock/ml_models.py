@@ -1,7 +1,7 @@
 """
 Player Performance Prediction Model for Fantasy Basketball
 Predicts: 1) Minutes played, 2) Stats per minute
-Uses historical data + contextual features
+Uses historical data + contextual features with proper tokenization
 """
 
 import pandas as pd
@@ -10,6 +10,8 @@ from typing import Dict, List, Optional, Tuple
 from datetime import datetime, timedelta
 from dataclasses import dataclass
 import logging
+
+from .tokenization import FeatureTokenizer, create_tokenizer
 
 logger = logging.getLogger(__name__)
 
@@ -87,71 +89,41 @@ class PlayerGameStats:
 class PlayerPerformanceModel:
     """Model for predicting player performance"""
     
-    def __init__(self):
+    def __init__(self, tokenizer: Optional[FeatureTokenizer] = None):
+        self.tokenizer = tokenizer or create_tokenizer()
         self.season_data = {}
         self.player_history = {}
         
-    def extract_features(self, context: PlayerGameContext) -> Dict[str, float]:
+    def extract_features(self, context: PlayerGameContext) -> Dict[str, any]:
         """Extract features from game context"""
         features = {
-            # Temporal features
+            # Categorical features (will be tokenized)
+            'player_id': context.player_id,
+            'team': context.team,
+            'opponent': context.opponent,
+            'injury_status': context.injury_status,
+            'season_phase': context.season_phase,
+            'performance_trend': context.performance_trend,
+            
+            # Numeric features
             'day_of_week': context.day_of_week,
             'is_home': 1 if context.is_home else 0,
             'days_rest': context.days_rest,
             'back_to_back': 1 if context.back_to_back else 0,
-            
-            # Season context
-            'season_phase': self._encode_season_phase(context.season_phase),
             'games_played_this_season': context.games_played_this_season,
             'minutes_per_game_season': context.minutes_per_game_season,
-            
-            # Performance trend
-            'performance_trend': self._encode_trend(context.performance_trend),
-            
-            # Team context
             'active_teammates_count': len(context.active_teammates or []),
             'star_teammates_count': len(context.star_teammates or []),
-            
-            # Opponent context
             'active_opponents_count': len(context.active_opponents or []),
             'opponent_defensive_rating': context.defensive_rating or 0.0,
-            
-            # Injury status
-            'injury_status': self._encode_injury_status(context.injury_status),
             'minutes_limit': context.minutes_limit or 0,
         }
         
         return features
     
-    def _encode_season_phase(self, phase: str) -> int:
-        """Encode season phase as numeric"""
-        encoding = {
-            'preseason': 0,
-            'regular': 1,
-            'playin': 2,
-            'playoff': 3
-        }
-        return encoding.get(phase, 1)
-    
-    def _encode_trend(self, trend: str) -> int:
-        """Encode performance trend"""
-        encoding = {
-            'declining': -1,
-            'stable': 0,
-            'improving': 1
-        }
-        return encoding.get(trend, 0)
-    
-    def _encode_injury_status(self, status: Optional[str]) -> int:
-        """Encode injury status"""
-        encoding = {
-            'healthy': 0,
-            'questionable': 1,
-            'doubtful': 2,
-            'out': 3,
-            'inactive': 4
-        }
-        return encoding.get(status, 0)
+    def encode_features(self, features: Dict[str, any]) -> Dict[str, int]:
+        """Encode features using the tokenizer"""
+        return self.tokenizer.encode_features(features)
     
     def predict_minutes(self, context: PlayerGameContext) -> float:
         """Predict minutes played"""
@@ -269,9 +241,10 @@ class PlayerPerformanceModel:
 class DatasetBuilder:
     """Build datasets for training the prediction model"""
     
-    def __init__(self, bbref_client):
+    def __init__(self, bbref_client, tokenizer: Optional[FeatureTokenizer] = None):
         self.bbref_client = bbref_client
-        self.model = PlayerPerformanceModel()
+        self.tokenizer = tokenizer or create_tokenizer()
+        self.model = PlayerPerformanceModel(self.tokenizer)
     
     def build_historical_dataset(self, season: int = 2024) -> pd.DataFrame:
         """Build dataset from historical game data"""
@@ -290,3 +263,13 @@ class DatasetBuilder:
         """Prepare training data (features and targets)"""
         # This would prepare the training dataset
         pass
+    
+    def save_tokenizer(self, filepath: str):
+        """Save the tokenizer to file"""
+        self.tokenizer.save(filepath)
+        logger.info(f"Tokenizer saved to {filepath}")
+    
+    def load_tokenizer(self, filepath: str):
+        """Load the tokenizer from file"""
+        self.tokenizer.load(filepath)
+        logger.info(f"Tokenizer loaded from {filepath}")
