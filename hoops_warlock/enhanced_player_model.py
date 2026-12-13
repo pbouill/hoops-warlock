@@ -72,11 +72,10 @@ class EnhancedPlayerModel:
         self.scaler = StandardScaler()
         self.feature_cols = []
         
-        # League-specific targets
+        # League-specific targets (raw stats only)
         self.targets = [
             'MP', 'PTS', 'TRB', 'AST', 'STL', 'BLK', 'TOV',
-            'FGM', 'FGA', 'FTM', 'FTA', '3PM', '3PA', 'OREB', 'DREB',
-            'FANTASY'
+            'FGM', 'FGA', 'FTM', 'FTA', '3PM', '3PA', 'OREB', 'DREB'
         ]
         
         self.training_history = []
@@ -103,11 +102,11 @@ class EnhancedPlayerModel:
         
         # Rolling features (shifted to avoid leakage)
         for window in [3, 5, 10]:
-            for stat in ['MP', 'PTS', 'TRB', 'AST', 'FANTASY']:
+            for stat in ['MP', 'PTS', 'TRB', 'AST']:
                 df[f'{stat}_R{window}'] = df[stat].shift(1).rolling(window, min_periods=1).mean()
         
         # Season averages (shifted)
-        for stat in ['MP', 'PTS', 'TRB', 'AST', 'FANTASY']:
+        for stat in ['MP', 'PTS', 'TRB', 'AST']:
             df[f'{stat}_SEASON_AVG'] = df[stat].shift(1).expanding().mean()
         
         # Enhanced features (shifted)
@@ -159,9 +158,6 @@ class EnhancedPlayerModel:
     def train(self, df: pd.DataFrame, validate: bool = True):
         """Train the model on game data."""
         logger.info(f'Training {self.model_type} model for {self.player_slug}')
-        
-        # Calculate fantasy points FIRST (before building features)
-        df['FANTASY'] = df.apply(self._calculate_fantasy, axis=1)
         
         # Build features
         df = self._build_features(df)
