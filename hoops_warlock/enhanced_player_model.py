@@ -30,6 +30,7 @@ from sklearn.multioutput import MultiOutputRegressor
 from sklearn.preprocessing import StandardScaler
 
 from hoops_warlock.stats_cache import PlayerGameStats, init_db
+from hoops_warlock.context_loader import add_teammate_context, add_opponent_context
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
@@ -128,25 +129,13 @@ class EnhancedPlayerModel:
     
     def _add_teammate_context(self, df: pd.DataFrame) -> pd.DataFrame:
         """Add teammate aggregate stats."""
-        # This requires loading teammate data from cache
-        # For now, add placeholder columns
-        df['TEAMMATE_PTS_AVG'] = 0.0
-        df['TEAMMATE_REB_AVG'] = 0.0
-        df['TEAMMATE_AST_AVG'] = 0.0
-        df['TEAMMATE_FANTASY_AVG'] = 0.0
-        df['TEAMMATE_COUNT'] = 0.0
-        return df
+        # Use context loader to add real teammate stats
+        return add_teammate_context(df, season=2024)
     
     def _add_opponent_context(self, df: pd.DataFrame) -> pd.DataFrame:
         """Add opponent aggregate stats."""
-        # This requires loading opponent data from cache
-        # For now, add placeholder columns
-        df['OPPONENT_PTS_AVG'] = 0.0
-        df['OPPONENT_REB_AVG'] = 0.0
-        df['OPPONENT_AST_AVG'] = 0.0
-        df['OPPONENT_FANTASY_AVG'] = 0.0
-        df['OPPONENT_COUNT'] = 0.0
-        return df
+        # Use context loader to add real opponent stats
+        return add_opponent_context(df, season=2024)
     
     def _get_feature_cols(self, df: pd.DataFrame) -> list:
         """Identify feature columns (exclude targets and game outcomes)."""
