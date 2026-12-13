@@ -11,6 +11,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from hoops_warlock.stats_cache import PlayerGameStats, init_db
+from hoops_warlock.team_roster import get_teammates, get_opponents, get_team_for_player
 
 DB_URL = 'sqlite:///./app.db'
 engine = create_engine(DB_URL, echo=False)
@@ -56,43 +57,14 @@ def load_all_games(season: int) -> pd.DataFrame:
 
 def get_teammates_for_game(player_slug: str, game_date: pd.Timestamp, season: int) -> list[str]:
     """Get list of teammate slugs for a specific game."""
-    with SessionLocal() as session:
-        # Find all players who played on the same date
-        # This is a simplified approach - ideally we'd have team roster data
-        same_day_games = session.query(PlayerGameStats).filter(
-            PlayerGameStats.season == season,
-            PlayerGameStats.game_date == game_date.strftime('%Y-%m-%d')
-        ).all()
-        
-        # Filter out the target player
-        teammates = [g.player_slug for g in same_day_games if g.player_slug != player_slug]
-        return list(set(teammates))
+    # Use proper team roster mapping
+    return get_teammates(player_slug, season)
 
 
 def get_opponents_for_game(player_slug: str, game_date: pd.Timestamp, season: int) -> list[str]:
     """Get list of opponent slugs for a specific game."""
-    with SessionLocal() as session:
-        # Find the target player's game
-        player_game = session.query(PlayerGameStats).filter(
-            PlayerGameStats.player_slug == player_slug,
-            PlayerGameStats.season == season,
-            PlayerGameStats.game_date == game_date.strftime('%Y-%m-%d')
-        ).first()
-        
-        if not player_game:
-            return []
-        
-        # Find all players on the same date but different "team"
-        # This is simplified - we're using opponent field as proxy
-        same_day_games = session.query(PlayerGameStats).filter(
-            PlayerGameStats.season == season,
-            PlayerGameStats.game_date == game_date.strftime('%Y-%m-%d')
-        ).all()
-        
-        # Filter out the target player and their teammates
-        # For now, just return all other players
-        opponents = [g.player_slug for g in same_day_games if g.player_slug != player_slug]
-        return list(set(opponents))
+    # Use proper team roster mapping
+    return get_opponents(player_slug, season)
 
 
 def calculate_aggregate_stats(games: list[PlayerGameStats]) -> dict:
