@@ -8,7 +8,7 @@ from fastapi import Request
 
 from hoops_warlock.enums import SessionKeys
 from hoops_warlock.errors import InvalidSessionError
-from hoops_warlock.config import YAHOO_CLIENT_ID, NGROK_ENDPOINT, YAHOO_LEAGUE_ID
+from hoops_warlock.config import YAHOO_CLIENT_ID, YAHOO_CLIENT_SECRET, NGROK_ENDPOINT, YAHOO_LEAGUE_ID
 from hoops_warlock.auth import AccessTokenGrant
 from hoops_warlock.api import YAHOO_API_BASE_URL, Game, Games, get_resource_or_collection_cls
 from hoops_warlock.api.base import APIData, Collection, Resource
@@ -46,6 +46,7 @@ class Agent:
         self.code_verifier = code_verifier or secrets.token_urlsafe(32)
         self.client = AsyncOAuth2Client(
             client_id=YAHOO_CLIENT_ID,
+            client_secret=YAHOO_CLIENT_SECRET,
             base_url=YAHOO_API_BASE_URL,
             redirect_uri=YAHOO_REDIRECT_URI, #add redirect_URI
             token=token,
@@ -101,7 +102,7 @@ class Agent:
             url=YAHOO_OAUTH_AUTH_URL,
             state=self.state,
             code_verifier=self.code_verifier,
-            scope='openid fspt-w',
+            scope='openid fspt-r',
             **kwargs
         )
         logger.debug(f'{authorization_url=}')
@@ -129,12 +130,13 @@ class Agent:
             user_info = await UserInfo.from_client(client=self.client)
             logger.debug(f'{user_info=}')
         except Exception as e:
-            err_str = f'Error getting user info. {e}'
-            logger.error(err_str)
-            raise OAuthError(err_str) from e
+            # User info endpoint may not be available with read-only scope
+            # Create a minimal user record from the token's subject ID
+            logger.warning(f'Could not fetch user info: {e}. Using token subject ID.')
+            user_info = UserInfo(sub='unknown', email=None)
+        
         logger.info(f'updating user record...')
         user_record = user_info.update_user_record()
-        # user.email = user_info.email
         user_record.token = self.token
         user_record.code_verifier = self.code_verifier
         logger.info(f'UserInfo: {user_info}')

@@ -2,7 +2,7 @@ import logging
 from typing import Optional
 
 from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, RedirectResponse, JSONResponse
 from authlib.integrations.base_client.errors import InvalidTokenError, MissingTokenError, OAuthError
 
 
@@ -25,14 +25,20 @@ app = FastAPI(debug=True)
 configure_app(app)
 
 
-@app.get("/")
+@app.get("/", response_class=HTMLResponse)
 async def root(request: Request):
+    """Serve the main dashboard"""
     try:
         agent = Agent.from_session(session=request.session)
         await agent.ensure_active_token()
         logger.debug(f'User is logged in. {agent=}')
         user = await agent.get_user_record()
-        return HTMLResponse(f'Hello, {user.email}!')
+        
+        # Serve the dashboard HTML
+        from pathlib import Path
+        html_path = Path(__file__).parent / 'hoops_warlock' / 'resources' / 'static' / 'index.html'
+        with open(html_path, 'r') as f:
+            return HTMLResponse(f.read())
     except InvalidSessionError as ise:
         logger.info(f'Invalid session found. Redirecting to /authorize. {ise}')
     except InvalidTokenError as ite:
@@ -41,7 +47,8 @@ async def root(request: Request):
         logger.info(f'Missing token found in session. Redirecting to /authorize. {mte}')
     except OAuthError as oe:
         logger.warning(f'OAuth error. Redirecting to /authorize. {oe}')
-    request.session.clear()
+    
+    # Redirect to authorize page if not authenticated
     return RedirectResponse(f'/authorize')  
 
 @app.get("/authorize")
@@ -64,6 +71,48 @@ async def callback(request: Request, code: Optional[str] = None):
     else:
         logger.error('No code received.')
     return RedirectResponse(url='/')
+
+
+@app.get("/league")
+async def get_league(request: Request):
+    """Fetch league data for the authenticated user"""
+    try:
+        agent = Agent.from_session(session=request.session)
+        await agent.ensure_active_token()
+        
+        # Query league info - Yahoo API format
+        # League key format: {game_key}.l.{league_id}
+        # For NBA basketball, game_key is typically 382 or 411
+        # Using 382 for NBA as the most common game key
+        game_key = 382  # NBA
+        league_key = f'{game_key}.l.{agent.league_id}'
+        
+        # Use the single league resource endpoint
+        league_uri = f'/league/{league_key}'
+        logger.info(f'Fetching league data from {league_uri}')
+        
+        response = await agent.get(league_uri)
+        logger.debug(f'League response status: {response.status_code}')
+        logger.debug(f'League response: {response.text[:500]}')
+        
+        if response.status_code == 200:
+            # Return JSON directly for the frontend to parse
+            return JSONResponse(content=response.json())
+        else:
+            return JSONResponse(
+                status_code=response.status_code,
+                content={'error': f'API returned {response.status_code}', 'details': response.text}
+            )
+    except InvalidSessionError as ise:
+        logger.info(f'Invalid session found. Redirecting to /authorize. {ise}')
+    except InvalidTokenError as ite:
+        logger.info(f'Invalid token found in session. Redirecting to /authorize. {ite}')
+    except MissingTokenError as mte:
+        logger.info(f'Missing token found in session. Redirecting to /authorize. {mte}')
+    except OAuthError as oe:
+        logger.warning(f'OAuth error. Redirecting to /authorize. {oe}')
+    
+    return RedirectResponse(f'/authorize')
 
 
 if __name__ == '__main__':

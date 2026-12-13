@@ -20,7 +20,10 @@ class UserInfo(BaseModel):
     @classmethod
     async def from_client(cls, client: AsyncClient) -> Self:
         url = f'{YAHOO_OPENID_API_BASE_URL}/userinfo'
+        logger.debug(f'Fetching user info from {url}')
         resp = await client.get(url)
+        logger.debug(f'User info response status: {resp.status_code}')
+        logger.debug(f'User info response body: {resp.text[:200]}')
         return cls.model_validate(resp.json())
     
     def get_user_record(self) -> UserRecord:
