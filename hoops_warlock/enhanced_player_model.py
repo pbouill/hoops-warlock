@@ -72,10 +72,12 @@ class EnhancedPlayerModel:
         self.scaler = StandardScaler()
         self.feature_cols = []
         
-        # League-specific targets (raw stats only)
+        # Atomic targets only (no derived stats)
+        # PTS = 2*3PM + 3*3PM + 1*FTM (derived)
+        # TRB = OREB + DREB (derived)
         self.targets = [
-            'MP', 'PTS', 'TRB', 'AST', 'STL', 'BLK', 'TOV',
-            'FGM', 'FGA', 'FTM', 'FTA', '3PM', '3PA', 'OREB', 'DREB'
+            'MP', 'STL', 'BLK', 'TOV', 'PF',
+            'FGM', 'FGA', '3PM', '3PA', 'FTM', 'FTA', 'OREB', 'DREB'
         ]
         
         self.training_history = []
@@ -101,21 +103,22 @@ class EnhancedPlayerModel:
         df['DOW'] = df['date'].dt.dayofweek
         
         # Rolling features (shifted to avoid leakage)
+        # Use atomic stats only: MP, STL, BLK, TOV, FGM, FGA, 3PM, FTM, OREB, DREB
         for window in [3, 5, 10]:
-            for stat in ['MP', 'PTS', 'TRB', 'AST']:
-                df[f'{stat}_R{window}'] = df[stat].shift(1).rolling(window, min_periods=1).mean()
+            for stat in ['MP', 'STL', 'BLK', 'TOV', 'FGM', 'FGA', '3PM', 'FTM', 'OREB', 'DREB']:
+                if stat in df.columns:
+                    df[f'{stat}_R{window}'] = df[stat].shift(1).rolling(window, min_periods=1).mean()
         
         # Season averages (shifted)
-        for stat in ['MP', 'PTS', 'TRB', 'AST']:
-            df[f'{stat}_SEASON_AVG'] = df[stat].shift(1).expanding().mean()
+        for stat in ['MP', 'STL', 'BLK', 'TOV', 'FGM', 'FGA', '3PM', 'FTM', 'OREB', 'DREB']:
+            if stat in df.columns:
+                df[f'{stat}_SEASON_AVG'] = df[stat].shift(1).expanding().mean()
         
         # Enhanced features (shifted)
         df['WIN_STREAK'] = df['WON'].groupby((df['WON'] != df['WON'].shift()).cumsum()).cumcount() + 1
         df['WIN_STREAK'] = df['WIN_STREAK'] * df['WON']
         df['HIGH_MIN_GAMES_R10'] = (df['MP'] > 20).shift(1).rolling(10, min_periods=1).sum()
         df['MP_TREND'] = df['MP'].shift(1).rolling(5, min_periods=1).mean() - df['MP'].shift(1).rolling(10, min_periods=1).mean()
-        df['PTS_VS_AVG'] = df['PTS'].shift(1) - df['PTS_SEASON_AVG']
-        df['MP_VS_AVG'] = df['MP'].shift(1) - df['MP_SEASON_AVG']
         df['PT_DIFF_MOMENTUM'] = df['PT_DIFF'].shift(1).rolling(3, min_periods=1).mean()
         
         # NOTE: Removed GmSc, TEAM_PTS, OPP_PTS, PT_DIFF, WON from features
@@ -333,12 +336,10 @@ def main():
                 'is_home': g.is_home,
                 'result': g.result,
                 'MP': g.mp,
-                'PTS': g.pts,
-                'TRB': g.trb,
-                'AST': g.ast,
                 'STL': g.stl,
                 'BLK': g.blk,
                 'TOV': g.tov,
+                'PF': g.pf if hasattr(g, 'pf') else 0,
                 'FGM': g.fg,
                 'FGA': g.fga,
                 '3PM': g.three_pt,
