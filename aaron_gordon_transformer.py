@@ -282,14 +282,6 @@ class FantasyBasketballTransformer(nn.Module):
         # Concatenate all embeddings
         combined_embed = torch.cat([player_embed, game_embed, teammate_embed, opponent_embed], dim=-1)
         
-        # Debug: print dimensions
-        print(f"Player embed shape: {player_embed.shape}")
-        print(f"Game embed shape: {game_embed.shape}")
-        print(f"Teammate embed shape: {teammate_embed.shape}")
-        print(f"Opponent embed shape: {opponent_embed.shape}")
-        print(f"Combined embed shape: {combined_embed.shape}")
-        print(f"Expected input dim: {self.input_projection.in_features}")
-        
         # Project to hidden dimension
         hidden = self.input_projection(combined_embed)
         
