@@ -175,3 +175,12 @@ cython_debug/
 
 *.sqlite
 *.db
+
+# Datasets, model artifacts, and local environments (public-repo hygiene)
+data/
+trained_models/
+trained_models_roster/
+precomputed_aggregates/
+models/
+*.pkl
+*.pt
