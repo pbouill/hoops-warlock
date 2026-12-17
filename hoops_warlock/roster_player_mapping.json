@@ -1,0 +1,72 @@
+{
+  "reavesau01": {
+    "kaggle_player_id": "1630559",
+    "full_name": "Austin Reaves",
+    "team": "LAL"
+  },
+  "brownj01": {
+    "kaggle_player_id": "1627759",
+    "full_name": "Jaylen Brown",
+    "team": "BOS"
+  },
+  "barrettR01": {
+    "kaggle_player_id": "1629628",
+    "full_name": "RJ Barrett",
+    "team": "TOR"
+  },
+  "barnes01": {
+    "kaggle_player_id": "1630567",
+    "full_name": "Scottie Barnes",
+    "team": "TOR"
+  },
+  "ingrambr01": {
+    "kaggle_player_id": "1627742",
+    "full_name": "Brandon Ingram",
+    "team": "NOP"
+  },
+  "butlerji01": {
+    "kaggle_player_id": "202710",
+    "full_name": "Jimmy Butler III",
+    "team": "MIA"
+  },
+  "sabonis01": {
+    "kaggle_player_id": "1627734",
+    "full_name": "Domantas Sabonis",
+    "team": "SAC"
+  },
+  "banchero01": {
+    "kaggle_player_id": "1631094",
+    "full_name": "Paolo Banchero",
+    "team": "ORL"
+  },
+  "morantja01": {
+    "kaggle_player_id": "1629630",
+    "full_name": "Ja Morant",
+    "team": "MEM"
+  },
+  "vanvlefr01": {
+    "kaggle_player_id": "1627832",
+    "full_name": "Fred VanVleet",
+    "team": "HOU"
+  },
+  "gordoa01": {
+    "kaggle_player_id": "203932",
+    "full_name": "Aaron Gordon",
+    "team": "DEN"
+  },
+  "deroznde01": {
+    "kaggle_player_id": "201942",
+    "full_name": "DeMar DeRozan",
+    "team": "SAC"
+  },
+  "wilzi01": {
+    "kaggle_player_id": "1629627",
+    "full_name": "Zion Williamson",
+    "team": "NOP"
+  },
+  "tatumj01": {
+    "kaggle_player_id": "1628369",
+    "full_name": "Jayson Tatum",
+    "team": "BOS"
+  }
+}

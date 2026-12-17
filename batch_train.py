@@ -4,6 +4,8 @@ Batch training script for all roster players.
 
 Loads the full Kaggle dataset once, builds teammate/opponent matrices,
 and trains all roster players efficiently.
+
+Uses shared feature engineering module to ensure consistency with benchmark.
 """
 
 import pickle
@@ -20,6 +22,7 @@ from sklearn.preprocessing import StandardScaler
 from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
 
 from hoops_warlock.central_player_index import CentralPlayerIndex
+from hoops_warlock.feature_engineering import engineer_features, get_feature_columns, TARGETS
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
 logger = logging.getLogger(__name__)
@@ -152,6 +155,10 @@ class BatchTrainer:
         if 'opponentteamName' in df.columns:
             df['opponent_team'] = df['opponentteamName'].astype('category').cat.codes
         
+        # Player position (tokenized)
+        if 'startingPosition' in df.columns:
+            df['position'] = df['startingPosition'].astype('category').cat.codes
+        
         # Teammate context: use pre-computed team aggregates (fast lookup)
         if 'playerteamName' in df.columns and self.team_aggregates is not None:
             # Merge team aggregates on team_name and game_date
@@ -237,58 +244,82 @@ class BatchTrainer:
                     player_team = row.get('playerteamName', '')
                     opponent_team = row.get('opponentteamName', '')
                     
-                    # Get top 3 teammates by minutes in last 5 games
+                    # Get top 8 teammates by minutes in last 5 games
                     teammate_games = self.full_dataset[
                         (self.full_dataset['playerteamName'] == player_team) &
                         (self.full_dataset['gameDate'] < game_date) &
                         (self.full_dataset['personId'] != player_id)
-                    ].tail(30)  # Last 30 games (~3 games per player)
+                    ].tail(80)  # Last 80 games (~8 games per player)
                     
                     if len(teammate_games) > 0:
-                        # Get top 3 teammates by minutes
+                        # Get top 8 teammates by minutes
                         teammate_mp = pd.to_numeric(teammate_games['numMinutes'], errors='coerce').fillna(0)
-                        top_teammates = teammate_games.loc[teammate_mp.nlargest(3).index]
-                        
+                        top_teammates = teammate_games.loc[teammate_mp.nlargest(8).index]
+                    
                         # Aggregate their stats
                         teammate_stats.append({
                             'top_teammate_pts_avg': pd.to_numeric(top_teammates['points'], errors='coerce').fillna(0).mean(),
                             'top_teammate_reb_avg': pd.to_numeric(top_teammates['reboundsTotal'], errors='coerce').fillna(0).mean(),
                             'top_teammate_ast_avg': pd.to_numeric(top_teammates['assists'], errors='coerce').fillna(0).mean(),
-                        })
+                            'top_teammate_stl_avg': pd.to_numeric(top_teammates['steals'], errors='coerce').fillna(0).mean(),
+                            'top_teammate_blk_avg': pd.to_numeric(top_teammates['blocks'], errors='coerce').fillna(0).mean(),
+                            'top_teammate_tov_avg': pd.to_numeric(top_teammates['turnovers'], errors='coerce').fillna(0).mean(),
+                            'top_teammate_mp_avg': pd.to_numeric(top_teammates['numMinutes'], errors='coerce').fillna(0).mean(),
+                            'top_teammate_fg_pct_avg': pd.to_numeric(top_teammates['fieldGoalsPercentage'], errors='coerce').fillna(0).mean(),
+                            'top_teammate_pf_avg': pd.to_numeric(top_teammates['foulsPersonal'], errors='coerce').fillna(0).mean(),
+                            })
                     else:
                         teammate_stats.append({
-                            'top_teammate_pts_avg': 0,
-                            'top_teammate_reb_avg': 0,
-                            'top_teammate_ast_avg': 0,
+                        'top_teammate_pts_avg': 0,
+                        'top_teammate_reb_avg': 0,
+                        'top_teammate_ast_avg': 0,
+                        'top_teammate_stl_avg': 0,
+                        'top_teammate_blk_avg': 0,
+                        'top_teammate_tov_avg': 0,
+                        'top_teammate_mp_avg': 0,
+                        'top_teammate_fg_pct_avg': 0,
+                            'top_teammate_pf_avg': 0,
                         })
                     
-                    # Get top 3 opponents by minutes in last 5 games
+                    # Get top 8 opponents by minutes in last 5 games
                     opponent_games = self.full_dataset[
                         (self.full_dataset['playerteamName'] == opponent_team) &
                         (self.full_dataset['gameDate'] < game_date)
-                    ].tail(30)  # Last 30 games
+                    ].tail(80)  # Last 80 games
                     
                     if len(opponent_games) > 0:
-                        # Get top 3 opponents by minutes
+                        # Get top 8 opponents by minutes
                         opponent_mp = pd.to_numeric(opponent_games['numMinutes'], errors='coerce').fillna(0)
-                        top_opponents = opponent_games.loc[opponent_mp.nlargest(3).index]
-                        
+                        top_opponents = opponent_games.loc[opponent_mp.nlargest(8).index]
+                    
                         # Aggregate their stats
                         opponent_stats.append({
                             'top_opponent_pts_avg': pd.to_numeric(top_opponents['points'], errors='coerce').fillna(0).mean(),
                             'top_opponent_reb_avg': pd.to_numeric(top_opponents['reboundsTotal'], errors='coerce').fillna(0).mean(),
                             'top_opponent_ast_avg': pd.to_numeric(top_opponents['assists'], errors='coerce').fillna(0).mean(),
+                            'top_opponent_stl_avg': pd.to_numeric(top_opponents['steals'], errors='coerce').fillna(0).mean(),
+                            'top_opponent_blk_avg': pd.to_numeric(top_opponents['blocks'], errors='coerce').fillna(0).mean(),
+                            'top_opponent_tov_avg': pd.to_numeric(top_opponents['turnovers'], errors='coerce').fillna(0).mean(),
+                            'top_opponent_pf_avg': pd.to_numeric(top_opponents['foulsPersonal'], errors='coerce').fillna(0).mean(),
+                            'top_opponent_mp_avg': pd.to_numeric(top_opponents['numMinutes'], errors='coerce').fillna(0).mean(),
+                            'top_opponent_fg_pct_avg': pd.to_numeric(top_opponents['fieldGoalsPercentage'], errors='coerce').fillna(0).mean(),
                         })
                     else:
                         opponent_stats.append({
-                            'top_opponent_pts_avg': 0,
-                            'top_opponent_reb_avg': 0,
-                            'top_opponent_ast_avg': 0,
+                        'top_opponent_pts_avg': 0,
+                        'top_opponent_reb_avg': 0,
+                        'top_opponent_ast_avg': 0,
+                        'top_opponent_stl_avg': 0,
+                        'top_opponent_blk_avg': 0,
+                        'top_opponent_tov_avg': 0,
+                        'top_opponent_pf_avg': 0,
+                        'top_opponent_mp_avg': 0,
+                            'top_opponent_fg_pct_avg': 0,
                         })
                 
+                # Add teammate and opponent stats to dataframe
                 teammate_df = pd.DataFrame(teammate_stats, index=df.index)
                 opponent_df = pd.DataFrame(opponent_stats, index=df.index)
-                
                 df = pd.concat([df, teammate_df, opponent_df], axis=1)
             else:
                 for col in ['top_teammate_pts_avg', 'top_teammate_reb_avg', 'top_teammate_ast_avg',
@@ -332,20 +363,19 @@ class BatchTrainer:
             logger.warning(f"Skipping {player_slug}: only {len(df)} games (need {MIN_GAMES})")
             return None
         
-        # Engineer features
-        df = self.engineer_features(df)
+        # Sort by date
+        df = df.sort_values('gameDate').reset_index(drop=True)
+        
+        # Use shared feature engineering module
+        df = engineer_features(
+            df,
+            team_aggregates=self.team_aggregates,
+            player_recent=self.player_recent,
+            full_dataset=self.full_dataset
+        )
         
         # Define features (exclude targets and metadata)
-        exclude_cols = TARGETS + ['date', 'gameDate', 'comment', 'gameId', 'personId', 
-                                  'firstName', 'lastName', 'playerteamCity', 'playerteamName',
-                                  'opponentteamCity', 'opponentteamName', 'gameType', 'gameLabel',
-                                  'gameSubLabel', 'seriesGameNumber', 'playerteamId', 'opponentteamId',
-                                  'startingPosition', 'fieldGoalsAttempted', 'fieldGoalsMade',
-                                  'threePointersAttempted', 'threePointersMade', 'freeThrowsAttempted',
-                                  'freeThrowsMade', 'reboundsDefensive', 'reboundsOffensive',
-                                  'foulsPersonal', 'plusMinusPoints', 'gameDateTimeEst', 'win', 'home']
-        
-        feature_cols = [c for c in df.columns if c not in exclude_cols and df[c].dtype in [np.float64, np.int64, int, float]]
+        feature_cols = get_feature_columns(df)
         
         # Split data
         split_idx = int(len(df) * TRAIN_SPLIT)
