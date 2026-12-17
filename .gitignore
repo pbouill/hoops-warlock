@@ -184,3 +184,6 @@ precomputed_aggregates/
 models/
 *.pkl
 *.pt
+legacy_backup_*/
+model_metadata/
+training_metrics/
