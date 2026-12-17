@@ -1,0 +1,419 @@
+1|<!DOCTYPE html>
+2|<html lang="en">
+3|<head>
+4|    <meta charset="UTF-8">
+5|    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+6|    <title>Hoops Warlock - Fantasy Basketball Dashboard</title>
+7|    <script src="https://unpkg.com/vue@3/dist/vue.global.js"></script>
+8|    <script src="https://cdn.tailwindcss.com"></script>
+9|    <link rel="preconnect" href="https://fonts.googleapis.com">
+10|    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+11|    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">1|    <style>
+2|        * { font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; }
+3|        
+4|        /* Animated gradient background */
+5|        .gradient-bg {
+6|            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+7|            animation: gradientShift 15s ease infinite;
+8|        }
+9|        
+10|        @keyframes gradientShift {
+11|            0%, 100% { background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); }
+12|            50% { background: linear-gradient(135deg, #f093fb 0%, #f5576c 100%); }
+13|        }
+14|        
+15|        /* Card styles */
+16|        .glass-card {
+17|            background: rgba(255, 255, 255, 0.95);
+18|            backdrop-filter: blur(10px);
+19|            border: 1px solid rgba(255, 255, 255, 0.2);
+20|            box-shadow: 0 8px 32px 0 rgba(31, 38, 135, 0.15);
+21|        }
+22|        
+23|        /* Button styles */
+24|        .btn-modern {
+25|            transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+26|            position: relative;
+27|            overflow: hidden;
+28|        }
+29|        
+30|        .btn-modern::before {
+31|            content: '';
+32|            position: absolute;
+33|            top: 50%;
+34|            left: 50%;
+35|            width: 0;
+36|            height: 0;
+37|            border-radius: 50%;
+38|            background: rgba(255, 255, 255, 0.3);
+39|            transform: translate(-50%, -50%);
+40|            transition: width 0.6s, height 0.6s;
+41|        }
+42|        
+43|        .btn-modern:hover::before {
+44|            width: 300px;
+45|            height: 300px;
+46|        }
+47|        
+48|        .btn-modern:hover {
+49|            transform: translateY(-2px);
+50|            box-shadow: 0 10px 25px rgba(0, 0, 0, 0.15);
+51|        }
+52|        
+53|        /* Fade in animation */
+54|        .fade-in {
+55|            animation: fadeIn 0.6s ease-in;
+56|        }
+57|        
+58|        @keyframes fadeIn {
+59|            from { opacity: 0; transform: translateY(20px); }
+60|            to { opacity: 1; transform: translateY(0); }
+61|        }
+62|        
+63|        /* Pulse animation for loading */
+64|        .pulse-dot {
+65|            animation: pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+66|        }
+67|        
+68|        @keyframes pulse {
+69|            0%, 100% { opacity: 1; }
+70|            50% { opacity: .5; }
+71|        }
+72|        
+73|        /* Stat card hover */
+74|        .stat-card {
+75|            transition: all 0.3s ease;
+76|            cursor: pointer;
+77|        }
+78|        
+79|        .stat-card:hover {
+80|            transform: translateY(-4px) scale(1.02);
+81|            box-shadow: 0 12px 28px rgba(0, 0, 0, 0.15);
+82|        }
+83|        
+84|        /* Error banner */
+85|        .error-banner {
+86|            animation: slideDown 0.5s ease-out;
+87|        }
+88|        
+89|        @keyframes slideDown {
+90|            from { transform: translateY(-100%); opacity: 0; }
+91|            to { transform: translateY(0); opacity: 1; }
+92|        }
+93|        
+94|        /* Loading spinner */
+95|        .spinner {
+96|            border: 3px solid rgba(255, 255, 255, 0.3);
+97|            border-top: 3px solid white;
+98|            border-radius: 50%;
+99|            width: 24px;
+100|            height: 24px;
+101|            animation: spin 1s linear infinite;
+102|        }
+103|        
+104|        @keyframes spin {
+105|            0% { transform: rotate(0deg); }
+106|            100% { transform: rotate(360deg); }
+107|        }
+108|    </style>
+109|</head>1|<body class="min-h-screen gradient-bg">
+2|    <div id="app" class="container mx-auto px-4 py-8 max-w-7xl">
+3|        <!-- Header -->
+4|        <header class="mb-8 fade-in">
+5|            <div class="flex items-center justify-between">
+6|                <div>
+7|                    <h1 class="text-5xl font-bold text-white mb-2 flex items-center gap-3">
+8|                        <span class="text-6xl">🏀</span>
+9|                        <span>Hoops Warlock</span>
+10|                    </h1>
+11|                    <p class="text-white/80 text-lg">Fantasy Basketball Optimization Dashboard</p>
+12|                </div>
+13|                <div v-if="user" class="flex items-center gap-3">
+14|                    <div class="bg-white/20 backdrop-blur-sm rounded-full px-4 py-2 text-white">
+15|                        <span class="text-sm">👤 {{ user.email || 'Authenticated' }}</span>
+16|                    </div>
+17|                    <button @click="refreshLeague" :disabled="loading" class="btn-modern bg-white/20 hover:bg-white/30 text-white px-4 py-2 rounded-lg font-medium backdrop-blur-sm">
+18|                        <span v-if="loading" class="flex items-center gap-2">
+19|                            <div class="spinner"></div>
+20|                            Loading...
+21|                        </span>
+22|                        <span v-else>🔄 Refresh</span>
+23|                    </button>
+24|                </div>
+25|            </div>
+26|        </header>
+27|
+28|        <!-- Error Banner -->
+29|        <div v-if="error" class="error-banner mb-6 bg-red-500/90 backdrop-blur-sm text-white px-6 py-4 rounded-lg shadow-lg">
+30|            <div class="flex items-start gap-3">
+31|                <span class="text-2xl">⚠️</span>
+32|                <div class="flex-1">
+33|                    <h3 class="font-semibold mb-1">API Error</h3>
+34|                    <p class="text-sm opacity-90">{{ error }}</p>
+35|                    <p v-if="errorDetails" class="text-xs opacity-75 mt-2">{{ errorDetails }}</p>
+36|                </div>
+37|                <button @click="error = null" class="text-white/80 hover:text-white">
+38|                    <span class="text-xl">×</span>
+39|                </button>
+40|            </div>
+41|        </div>
+42|
+43|        <!-- Auth Status Card -->
+44|        <div class="glass-card rounded-2xl p-8 mb-6 fade-in">
+45|            <div class="flex items-center justify-between">
+46|                <div class="flex items-center gap-4">
+47|                    <div class="text-4xl">{{ user ? '✅' : '🔒' }}</div>
+48|                    <div>
+49|                        <h2 class="text-2xl font-bold text-gray-900 mb-1">
+50|                            {{ user ? 'Authenticated' : 'Not Authenticated' }}
+51|                        </h2>
+52|                        <p class="text-gray-600">
+53|                            {{ user ? 'Connected to Yahoo Fantasy Sports' : 'Connect your Yahoo account to get started' }}
+54|                        </p>
+55|                    </div>
+56|                </div>
+57|                <button v-if="!user" @click="authorize" class="btn-modern bg-gradient-to-r from-blue-600 to-purple-600 text-white px-6 py-3 rounded-lg font-semibold shadow-lg">
+58|                    Login with Yahoo →
+59|                </button>
+60|            </div>
+61|        </div>1|        <!-- League Info Card -->
+2|        <div v-if="league" class="glass-card rounded-2xl p-8 mb-6 fade-in">
+3|            <h2 class="text-2xl font-bold text-gray-900 mb-6 flex items-center gap-2">
+4|                <span class="text-3xl">📊</span>
+5|                League Information
+6|            </h2>
+7|            <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+8|                <div class="stat-card bg-gradient-to-br from-blue-50 to-blue-100 rounded-xl p-6 border border-blue-200">
+9|                    <div class="text-sm text-blue-600 font-medium mb-2">League Name</div>
+10|                    <div class="text-2xl font-bold text-gray-900">{{ league.name || 'N/A' }}</div>
+11|                </div>
+12|                <div class="stat-card bg-gradient-to-br from-purple-50 to-purple-100 rounded-xl p-6 border border-purple-200">
+13|                    <div class="text-sm text-purple-600 font-medium mb-2">Scoring Type</div>
+14|                    <div class="text-2xl font-bold text-gray-900">{{ formatScoringType(league.scoring_type) }}</div>
+15|                </div>
+16|                <div class="stat-card bg-gradient-to-br from-green-50 to-green-100 rounded-xl p-6 border border-green-200">
+17|                    <div class="text-sm text-green-600 font-medium mb-2">Teams</div>
+18|                    <div class="text-2xl font-bold text-gray-900">{{ league.num_teams || 'N/A' }}</div>
+19|                </div>
+20|                <div class="stat-card bg-gradient-to-br from-orange-50 to-orange-100 rounded-xl p-6 border border-orange-200">
+21|                    <div class="text-sm text-orange-600 font-medium mb-2">Current Week</div>
+22|                    <div class="text-2xl font-bold text-gray-900">{{ league.current_week || 'N/A' }}</div>
+23|                </div>
+24|            </div>
+25|            
+26|            <!-- Additional league details -->
+27|            <div class="mt-6 grid grid-cols-1 md:grid-cols-3 gap-4">
+28|                <div class="bg-gray-50 rounded-lg p-4">
+29|                    <div class="text-xs text-gray-500 mb-1">League Key</div>
+30|                    <div class="text-sm font-mono text-gray-900">{{ league.league_key || 'N/A' }}</div>
+31|                </div>
+32|                <div class="bg-gray-50 rounded-lg p-4">
+33|                    <div class="text-xs text-gray-500 mb-1">Start Week</div>
+34|                    <div class="text-sm font-semibold text-gray-900">{{ league.start_week || 'N/A' }}</div>
+35|                </div>
+36|                <div class="bg-gray-50 rounded-lg p-4">
+37|                    <div class="text-xs text-gray-500 mb-1">End Week</div>
+38|                    <div class="text-sm font-semibold text-gray-900">{{ league.end_week || 'N/A' }}</div>
+39|                </div>
+40|            </div>
+41|        </div>
+42|
+43|        <!-- Quick Actions -->
+44|        <div class="glass-card rounded-2xl p-8 mb-6 fade-in">
+45|            <h2 class="text-2xl font-bold text-gray-900 mb-6 flex items-center gap-2">
+46|                <span class="text-3xl">⚡</span>
+47|                Quick Actions
+48|            </h2>
+49|            <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+50|                <button @click="viewTeams" class="stat-card bg-white rounded-xl p-6 text-left border-2 border-gray-200 hover:border-blue-400">
+51|                    <div class="text-3xl mb-3">👥</div>
+52|                    <div class="font-semibold text-gray-900 mb-1">View Teams</div>
+53|                    <div class="text-sm text-gray-600">See all teams in your league</div>
+54|                </button>
+55|                <button @click="viewMatchups" class="stat-card bg-white rounded-xl p-6 text-left border-2 border-gray-200 hover:border-purple-400">
+56|                    <div class="text-3xl mb-3">⚔️</div>
+57|                    <div class="font-semibold text-gray-900 mb-1">View Matchups</div>
+58|                    <div class="text-sm text-gray-600">Check this week's matchups</div>
+59|                </button>
+60|                <button @click="viewPlayers" class="stat-card bg-white rounded-xl p-6 text-left border-2 border-gray-200 hover:border-green-400">
+61|                    <div class="text-3xl mb-3">📈</div>
+62|                    <div class="font-semibold text-gray-900 mb-1">Player Stats</div>
+63|                    <div class="text-sm text-gray-600">Browse player performance</div>
+64|                </button>
+65|            </div>
+66|        </div>1|        <!-- API Status Info -->
+2|        <div v-if="apiStatus" class="glass-card rounded-2xl p-6 mb-6 fade-in">
+3|            <div class="flex items-start gap-3">
+4|                <div class="text-2xl">{{ apiStatus.type === 'error' ? '🚫' : 'ℹ️' }}</div>
+5|                <div class="flex-1">
+6|                    <h3 class="font-semibold text-gray-900 mb-2">{{ apiStatus.title }}</h3>
+7|                    <p class="text-sm text-gray-700 mb-3">{{ apiStatus.message }}</p>
+8|                    <div v-if="apiStatus.details" class="bg-gray-100 rounded-lg p-3 text-xs text-gray-600">
+9|                        <code class="whitespace-pre-wrap">{{ apiStatus.details }}</code>
+10|                    </div>
+11|                </div>
+12|            </div>
+13|        </div>
+14|
+15|        <!-- Raw Data (for debugging) -->
+16|        <div v-if="showRawData && rawData" class="glass-card rounded-2xl p-6 fade-in">
+17|            <div class="flex items-center justify-between mb-4">
+18|                <h2 class="text-xl font-bold text-gray-900">🔍 Raw API Response</h2>
+19|                <button @click="showRawData = false" class="text-gray-500 hover:text-gray-700">
+20|                    <span class="text-xl">×</span>
+21|                </button>
+22|            </div>
+23|            <pre class="bg-gray-900 text-green-400 p-4 rounded-lg overflow-x-auto text-sm max-h-96 overflow-y-auto">{{ rawData }}</pre>
+24|        </div>
+25|
+26|        <!-- Footer -->
+27|        <footer class="mt-12 text-center text-white/60 text-sm">
+28|            <p>Hoops Warlock © 2026 • Powered by Yahoo Fantasy Sports API</p>
+29|            <button v-if="league" @click="toggleRawData" class="mt-2 text-white/80 hover:text-white underline">
+30|                {{ showRawData ? 'Hide' : 'Show' }} Raw API Data
+31|            </button>
+32|        </footer>
+33|    </div>1|    <script>
+2|        const { createApp, ref, onMounted } = Vue;
+3|
+4|        createApp({
+5|            setup() {
+6|                const user = ref(null);
+7|                const league = ref(null);
+8|                const rawData = ref(null);
+9|                const error = ref(null);
+10|                const errorDetails = ref(null);
+11|                const loading = ref(false);
+12|                const showRawData = ref(false);
+13|                const apiStatus = ref(null);
+14|
+15|                const checkAuth = async () => {
+16|                    try {
+17|                        // Try to fetch league data - if it works, we're authenticated
+18|                        const response = await fetch('/league');
+19|                        if (response.status === 401 || response.status === 403) {
+20|                            // Not authenticated or API not authorized
+21|                            user.value = { email: 'Authenticated (API limited)' };
+22|                        } else if (response.ok) {
+23|                            const data = await response.json();
+24|                            user.value = { email: 'Authenticated' };
+25|                            parseLeagueData(data);
+26|                        }
+27|                    } catch (err) {
+28|                        console.error('Auth check failed:', err);
+29|                        // Assume not authenticated
+30|                    }
+31|                };
+32|
+33|                const parseLeagueData = (data) => {
+34|                    rawData.value = JSON.stringify(data, null, 2);
+35|                    
+36|                    // Reset error states
+37|                    error.value = null;
+38|                    errorDetails.value = null;
+39|                    apiStatus.value = null;
+40|                    
+41|                    // Check for API errors
+42|                    if (data.error) {
+43|                        error.value = data.error;
+44|                        errorDetails.value = data.details || '';
+45|                        
+46|                        // Provide helpful context for common errors
+47|                        if (data.error.includes('403') || data.details?.includes('not authorized')) {
+48|                            apiStatus.value = {
+49|                                type: 'error',
+50|                                title: 'Yahoo Fantasy API Access Required',
+51|                                message: 'Your Yahoo app needs manual approval to access the Fantasy Sports API. This is a known issue affecting all applications since July 2026.',
+52|                                details: 'Apply for access at: https://sports.yahoo.com/developer/access/\n\nInclude your Client ID in the application. Yahoo manually reviews and approves API access.'
+53|                            };
+54|                        }
+55|                        return;
+56|                    }
+57|                    
+58|                    // Parse successful response
+59|                    // Yahoo API can return data in different structures
+60|                    if (data.fantasy_content) {
+61|                        if (data.fantasy_content.leagues && data.fantasy_content.leagues.length > 0) {
+62|                            league.value = data.fantasy_content.leagues[0];
+63|                        } else if (data.fantasy_content.league) {
+64|                            league.value = data.fantasy_content.league;
+65|                        }
+66|                    } else if (data.league) {
+67|                        league.value = data.league;
+68|                    }
+69|                };
+70|
+71|                const formatScoringType = (type) => {
+72|                    if (!type) return 'N/A';
+73|                    const types = {
+74|                        '1': 'Head to Head',
+75|                        '2': 'Rotisserie',
+76|                        '5': 'Point Spread'
+77|                    };
+78|                    return types[type] || type;
+79|                };
+80|
+81|                const authorize = () => {
+82|                    window.location.href = '/authorize';
+83|                };
+84|
+85|                const refreshLeague = async () => {
+86|                    loading.value = true;
+87|                    error.value = null;
+88|                    errorDetails.value = null;
+89|                    
+90|                    try {
+91|                        const response = await fetch('/league');
+92|                        const data = await response.json();
+93|                        parseLeagueData(data);
+94|                    } catch (err) {
+95|                        console.error('Failed to fetch league:', err);
+96|                        error.value = 'Network error';
+97|                        errorDetails.value = err.message;
+98|                    } finally {
+99|                        loading.value = false;
+100|                    }
+101|                };
+102|
+103|                const toggleRawData = () => {
+104|                    showRawData.value = !showRawData.value;
+105|                };
+106|
+107|                const viewTeams = () => {
+108|                    alert('Teams view - coming soon!');
+109|                };
+110|
+111|                const viewMatchups = () => {
+112|                    alert('Matchups view - coming soon!');
+113|                };
+114|
+115|                const viewPlayers = () => {
+116|                    alert('Players view - coming soon!');
+117|                };
+118|
+119|                onMounted(() => {
+120|                    checkAuth();
+121|                });
+122|
+123|                return {
+124|                    user,
+125|                    league,
+126|                    rawData,
+127|                    error,
+128|                    errorDetails,
+129|                    loading,
+130|                    showRawData,
+131|                    apiStatus,
+132|                    authorize,
+133|                    refreshLeague,
+134|                    toggleRawData,
+135|                    formatScoringType,
+136|                    viewTeams,
+137|                    viewMatchups,
+138|                    viewPlayers
+139|                };
+140|            }
+141|        }).mount('#app');
+142|    </script>
+143|</body>
+144|</html>

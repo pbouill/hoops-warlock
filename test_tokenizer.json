@@ -1,0 +1,164 @@
+{
+  "player": {
+    "token_to_id": {
+      "<PAD>": 0,
+      "<UNK>": 1,
+      "jamesle01": 2,
+      "davisan02": 3
+    },
+    "id_to_token": {
+      "0": "<PAD>",
+      "1": "<UNK>",
+      "2": "jamesle01",
+      "3": "davisan02"
+    },
+    "vocab_size": 4,
+    "player_aliases": {
+      "LeBron James": "jamesle01",
+      "LBJ": "jamesle01",
+      "King James": "jamesle01",
+      "Anthony Davis": "davisan02",
+      "AD": "davisan02"
+    }
+  },
+  "team": {
+    "token_to_id": {
+      "<PAD>": 0,
+      "<UNK>": 1,
+      "ATL": 2,
+      "BOS": 3,
+      "BKN": 4,
+      "CHA": 5,
+      "CHI": 6,
+      "CHO": 7,
+      "CLE": 8,
+      "DAL": 9,
+      "DEN": 10,
+      "DET": 11,
+      "GSW": 12,
+      "HOU": 13,
+      "IND": 14,
+      "LAC": 15,
+      "LAL": 16,
+      "MEM": 17,
+      "MIA": 18,
+      "MIL": 19,
+      "MIN": 20,
+      "NOP": 21,
+      "NYK": 22,
+      "OKC": 23,
+      "ORL": 24,
+      "PHI": 25,
+      "PHX": 26,
+      "POR": 27,
+      "SAC": 28,
+      "SAS": 29,
+      "TOR": 30,
+      "UTA": 31,
+      "WAS": 32,
+      "Los Angeles Lakers": 33
+    },
+    "id_to_token": {
+      "0": "<PAD>",
+      "1": "<UNK>",
+      "2": "ATL",
+      "3": "BOS",
+      "4": "BKN",
+      "5": "CHA",
+      "6": "CHI",
+      "7": "CHO",
+      "8": "CLE",
+      "9": "DAL",
+      "10": "DEN",
+      "11": "DET",
+      "12": "GSW",
+      "13": "HOU",
+      "14": "IND",
+      "15": "LAC",
+      "16": "LAL",
+      "17": "MEM",
+      "18": "MIA",
+      "19": "MIL",
+      "20": "MIN",
+      "21": "NOP",
+      "22": "NYK",
+      "23": "OKC",
+      "24": "ORL",
+      "25": "PHI",
+      "26": "PHX",
+      "27": "POR",
+      "28": "SAC",
+      "29": "SAS",
+      "30": "TOR",
+      "31": "UTA",
+      "32": "WAS",
+      "33": "Los Angeles Lakers"
+    },
+    "vocab_size": 34,
+    "team_aliases": {}
+  },
+  "position": {
+    "token_to_id": {
+      "PG": 0,
+      "SG": 1,
+      "SF": 2,
+      "PF": 3,
+      "C": 4
+    },
+    "id_to_token": {
+      "0": "PG",
+      "1": "SG",
+      "2": "SF",
+      "3": "PF",
+      "4": "C"
+    },
+    "vocab_size": 5
+  },
+  "injury_status": {
+    "token_to_id": {
+      "healthy": 0,
+      "questionable": 1,
+      "doubtful": 2,
+      "out": 3,
+      "inactive": 4,
+      "probable": 5
+    },
+    "id_to_token": {
+      "0": "healthy",
+      "1": "questionable",
+      "2": "doubtful",
+      "3": "out",
+      "4": "inactive",
+      "5": "probable"
+    },
+    "vocab_size": 6
+  },
+  "season_phase": {
+    "token_to_id": {
+      "preseason": 0,
+      "regular": 1,
+      "playin": 2,
+      "playoff": 3
+    },
+    "id_to_token": {
+      "0": "preseason",
+      "1": "regular",
+      "2": "playin",
+      "3": "playoff"
+    },
+    "vocab_size": 4
+  },
+  "performance_trend": {
+    "token_to_id": {
+      "declining": 0,
+      "stable": 1,
+      "improving": 2
+    },
+    "id_to_token": {
+      "0": "declining",
+      "1": "stable",
+      "2": "improving"
+    },
+    "vocab_size": 3
+  }
+}

@@ -17,12 +17,10 @@ STATIC_FILES_PATH = Path(__file__).parent / 'resources' / 'static'
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    logger.info("Setting up ngrok tunnel...")
-    listener: ngrok.Listener = await ngrok.forward(addr=PORT, authtoken=NGROK_AUTHTOKEN, domain=NGROK_ENDPOINT)  # type: ignore
-    logger.info(f'ngrok tunnel URL: {listener.url()}')
+    # ngrok tunnel managed externally via CLI
+    logger.info("App starting (ngrok managed externally)")
     yield
-    logger.info("Tearing down ngrok tunnel...")
-    await ngrok.disconnect()  # type: ignore
+    logger.info("App shutting down")
 
 
 def configure_app(app: FastAPI):

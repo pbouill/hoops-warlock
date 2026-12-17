@@ -25,7 +25,7 @@ from sqlalchemy.orm import (
     synonym,
 )
 from sqlalchemy.orm.properties import SynonymProperty
-from sqlalchemy.orm.attributes import QueryableAttribute, create_proxied_attribute
+from sqlalchemy.orm.attributes import QueryableAttribute
 from sqlalchemy.ext.hybrid import hybrid_property
 
 from hoops_warlock.auth import AccessTokenGrant

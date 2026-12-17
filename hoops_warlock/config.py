@@ -8,6 +8,7 @@ DEFAULT_PORT = 8888
 load_dotenv(override=True)
 
 YAHOO_CLIENT_ID = os.getenv('YAHOO_CLIENT_ID')
+YAHOO_CLIENT_SECRET = os.getenv('YAHOO_CLIENT_SECRET')
 YAHOO_APP_ID = os.getenv('YAHOO_APP_ID')
 YAHOO_LEAGUE_ID = int(os.environ['YAHOO_LEAGUE_ID'])
 
