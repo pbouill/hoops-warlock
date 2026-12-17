@@ -1,11 +1,16 @@
 from typing import Optional, Iterable
-from datetime import datetime
+from datetime import datetime, date
 
 from hoops_warlock.enums import GameTypes, GameCodes, DraftStatus, ScoringTypes
 from hoops_warlock.db import LeagueRecord
 from hoops_warlock.api.base import Resource, Collection
 from hoops_warlock.api.query import Filter, Query
 from hoops_warlock.api.user import Users
+
+
+'''
+https://developer.yahoo.com/fantasysports/guide/#leagues-collection
+'''
 
 
 class League(Resource):
@@ -15,31 +20,31 @@ class League(Resource):
     url: str
     draft_status: DraftStatus
     num_teams: int
-    edit_key: int
-    weekly_deadline: datetime
+    edit_key: date
     league_update_timestamp: datetime
     scoring_type: ScoringTypes
     current_week: int
     start_week: int
     end_week: int
     is_finished: bool
+    weekly_deadline: Optional[str] = None
 
     def update_league_record(self) -> LeagueRecord:
         return LeagueRecord.create_or_update_from_model(primary_key=self.league_key, model=self)
     
-
-class Leagues(Collection[League]):
     @classmethod
-    def get_current_user_leagues_query(
+    def get_league_query(
         cls,
-        # only_available: bool = True,
+        league_key: str,
         filters: Optional[Iterable[Filter]] = None,
     ) -> Query:
-        # base_uri = Users.get_current_user_query().uri #if current_user else ''
         base_uri = f'/{cls.__name__.lower()}'
-        # if only_available:
-        #     filters = Query.create_filter_list(filter=cls.IS_AVAILABLE_FILTER, filters=filters)
         return Query(
             base_uri=base_uri,
-            filters=filters,
+            key=league_key,
+            filters=filters
         )
+    
+
+class Leagues(Collection[League]):
+    pass

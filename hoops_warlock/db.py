@@ -232,6 +232,14 @@ class UserRecord(Base):
         return AccessTokenGrant.from_dict(token)
     
     @property
+    def leagues(self) -> list[LeagueRecord]:
+        leagues = []
+        for m in self.managers:
+            if not (l := m.league) in leagues:
+                leagues.append(l)
+        return leagues
+    
+    @property
     def teams(self) -> list[TeamRecord]:
         return [tu.team for tu in self.team_user_map]
 
@@ -418,7 +426,30 @@ class TeamUsers(Base):
     def manager(self) -> Optional[ManagerRecord]:
         return session.query(ManagerRecord).get({'guid': self.guid, 'league_key': self.league_key})
 
+
+class PlayerRecord(Base):
+    __tablename__ = 'players'
+
+    # index/key columns
+    player_key: Mapped[str] = mapped_column(String, primary_key=True, doc='Player key')
+    id = synonym('player_key')
+
+    # columns
+    first_name: Mapped[str] = mapped_column(String, doc='Player first name')
+    last_name: Mapped[str] = mapped_column(String, doc='Player last name')
+    # display_position: Mapped[str] = mapped_column(String, doc='Player display position')
+    # image_url: Mapped[Optional[str]] = mapped_column(String, doc='Player image url')
+    # is_undroppable: Mapped[bool] = mapped_column(Boolean, doc='Player is undroppable')
+    # position_type: Mapped[str] = mapped_column(String, doc='Player position type')
+    # eligible_positions: Mapped[list[str]] = mapped_column(JSON, doc='Player eligible positions')
+
     
+# class LeagueRosters(Base):
+#     __tablename__ = 'league_rosters'
+
+#     # index/key columns
+#     league_key: Mapped[str] = mapped_column(String, ForeignKey('leagues.league_key'), primary_key=True, doc='League key')
+#     player_id
 
 
 Base.metadata.create_all(bind=engine)
