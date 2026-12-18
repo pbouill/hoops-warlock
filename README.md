@@ -23,21 +23,16 @@ pip install -r requirements.txt -r requirements-cuda.txt
 pip install torch --index-url https://download.pytorch.org/whl/cu121
 ```
 
-### Jetson/ARM64 (future work)
+### Other architectures (ARM64, etc.)
 
-For NVIDIA Jetson devices, the dependency split makes installation *possible*, but remote training infrastructure isn't implemented yet.
+For hardware other than x86_64 with CUDA GPUs, use the appropriate wheel index for your platform:
 
-**Current state:**
-- Dependencies can be installed on Jetson via NVIDIA's wheel index
-- `train_player.py` exposes a CLI that *could* be dispatched to a remote runner
-- But there's no job dispatch mechanism or artifact return path
+```bash
+# Example for ARM64
+pip install torch --index-url <hardware-specific-index>
+```
 
-**Future work needed:**
-- Container packaging (repo + data)
-- Job dispatch (SSH, API, or queue)
-- Artifact return mechanism
-
-For now, training happens locally on machines with compatible hardware.
+The dependency split makes installation possible on various hardware, but remote training infrastructure isn't implemented yet. See issue #13 for planned remote dispatch via PyTorch RPC.
 
 ## Data Architecture
 
