@@ -39,3 +39,9 @@ jobs:
           --ignore=test_central_player_index.py
       env:
         PYTHONUNBUFFERED: 1
+        YAHOO_CLIENT_ID: dummy
+        YAHOO_CLIENT_SECRET: ***
+        YAHOO_APP_ID: dummy
+        YAHOO_LEAGUE_ID: 12345
+        NGROK_ENDPOINT: dummy
+        NGROK_AUTHTOKEN: ***
