@@ -31,8 +31,11 @@ logger = logging.getLogger(__name__)
 MODELS_DIR = Path('./trained_models')
 METRICS_DIR = Path('./training_metrics')
 AGGREGATES_DIR = Path('./precomputed_aggregates')
+MODEL_METADATA_DIR = Path('./model_metadata')
+DATA_MANIFEST_PATH = Path('./data/manifest.json')
 MODELS_DIR.mkdir(exist_ok=True)
 METRICS_DIR.mkdir(exist_ok=True)
+MODEL_METADATA_DIR.mkdir(exist_ok=True)
 
 TARGETS = ['MP', 'STL', 'BLK', 'TOV', 'PF', 'FGM', 'FGA', '3PM', '3PA', 'FTM', 'FTA', 'OREB', 'DREB']
 MIN_GAMES = 50
@@ -47,6 +50,18 @@ ROSTER_PLAYERS = [
 ]
 
 
+def load_dataset_manifest() -> Optional[str]:
+    """Load the dataset manifest hash for provenance tracking."""
+    if not DATA_MANIFEST_PATH.exists():
+        logger.warning(f"Dataset manifest not found at {DATA_MANIFEST_PATH}. Run build_data.py first.")
+        return None
+    
+    with open(DATA_MANIFEST_PATH, 'r') as f:
+        manifest = json.load(f)
+    
+    return manifest.get('manifest_hash')
+
+
 class BatchTrainer:
     """Batch trainer that loads data once and trains all players."""
     
@@ -55,6 +70,7 @@ class BatchTrainer:
         self.central_index = CentralPlayerIndex()
         self.team_aggregates = None
         self.player_recent = None
+        self.dataset_manifest_hash = load_dataset_manifest()
         
     def load_full_dataset(self):
         """Load the full Kaggle dataset once."""
@@ -427,6 +443,7 @@ class BatchTrainer:
             'train_games': len(train_df),
             'val_games': len(val_df),
             'is_incremental': True,
+            'dataset_manifest_hash': self.dataset_manifest_hash,
         }
         
         with open(model_path, 'wb') as f:
@@ -437,11 +454,29 @@ class BatchTrainer:
         with open(metrics_path, 'w') as f:
             json.dump(metrics, f, indent=2)
         
+        # Save model metadata with provenance
+        metadata_path = MODEL_METADATA_DIR / f'{player_slug}.json'
+        metadata = {
+            'player_slug': player_slug,
+            'model_type': 'rf',
+            'trained_at': datetime.now().isoformat(),
+            'train_games': len(train_df),
+            'val_games': len(val_df),
+            'total_games': len(df),
+            'n_features': len(feature_cols),
+            'feature_cols': feature_cols,
+            'target_cols': TARGETS,
+            'dataset_manifest_hash': self.dataset_manifest_hash,
+        }
+        with open(metadata_path, 'w') as f:
+            json.dump(metadata, f, indent=2)
+        
         logger.info(f"✓ Trained model for {player_slug}")
         logger.info(f"  Total games: {len(df)}")
         logger.info(f"  Train games: {len(train_df)}")
         logger.info(f"  Val games: {len(val_df)}")
         logger.info(f"  Features: {len(feature_cols)}")
+        logger.info(f"  Dataset manifest: {self.dataset_manifest_hash}")
         logger.info(f"  Model saved: {model_path}")
         
         return {
