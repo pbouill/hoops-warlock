@@ -1,0 +1,33 @@
+# CUDA/GPU dependencies for hoops-warlock
+# Install with: pip install -r requirements.txt -r requirements-cuda.txt
+#
+# These are opt-in extras for hosts with NVIDIA GPUs.
+# For Jetson/ARM64, use NVIDIA's wheel index or nvcr.io/nvidia/l4t-ml container.
+
+# CUDA runtime bindings
+cuda-bindings>=13.0.0
+cuda-pathfinder>=1.0.0
+cuda-toolkit>=13.0.0
+
+# NVIDIA CUDA libraries (x86_64 only)
+nvidia-cublas-cu12>=12.0.0
+nvidia-cuda-cccl-cu12>=12.0.0
+nvidia-cuda-cupti-cu12>=12.0.0
+nvidia-cuda-nvrtc-cu12>=12.0.0
+nvidia-cuda-runtime-cu12>=12.0.0
+nvidia-cudnn-cu12>=9.0.0
+nvidia-cufft-cu12>=11.0.0
+nvidia-cufile-cu12>=1.0.0
+nvidia-cusolver-cu12>=11.0.0
+nvidia-cusparse-cu12>=12.0.0
+nvidia-cusparselt-cu12>=0.6.0
+nvidia-nccl-cu12>=2.20.0
+nvidia-nvjitlink-cu12>=12.0.0
+nvidia-nvshmem-cu12>=3.0.0
+nvidia-nvtx-cu12>=12.0.0
+
+# Triton (GPU compiler)
+triton>=3.0.0
+
+# Note: torch with CUDA support should be installed separately:
+# pip install torch --index-url https://download.pytorch.org/whl/cu121
