@@ -31,15 +31,15 @@ jobs:
     - name: Run tests
       run: |
         # Skip tests that require external dependencies (database, env vars)
-        uv run pytest test_*.py -v --tb=short \
+        uv run pytest "test_*.py" -v --tb=short \
           --ignore=test_central_index.py \
           --ignore=test_league_query.py \
           --ignore=test_central_player_index.py
       env:
         PYTHONUNBUFFERED: 1
         YAHOO_CLIENT_ID: dummy
-        YAHOO_CLIENT_SECRET: ***
+        YAHOO_CLIENT_SECRET: "***"
         YAHOO_APP_ID: dummy
         YAHOO_LEAGUE_ID: 12345
         NGROK_ENDPOINT: dummy
-        NGROK_AUTHTOKEN: ***
+        NGROK_AUTHTOKEN: "***"
