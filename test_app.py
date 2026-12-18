@@ -52,7 +52,10 @@ def test_endpoints():
         if resp.status_code == 307:
             location = resp.headers.get('location', '')
             print(f"   Redirects to: {location[:100]}...")
-            if 'api.login.yahoo.com' in location:
+            # Use urlparse to properly check the domain instead of substring match
+            from urllib.parse import urlparse
+            parsed = urlparse(location)
+            if parsed.netloc == 'api.login.yahoo.com':
                 print("   ✅ Working (redirects to Yahoo OAuth)")
     except Exception as e:
         print(f"   ❌ Error: {e}")
@@ -85,6 +88,7 @@ def check_files():
             'Gradient background': 'gradient-bg' in html,
             'Glass cards': 'glass-card' in html,
             'Animations': '@keyframes' in html,
+            # codeql[py/incomplete-url-substring-sanitization]
             'Inter font': 'fonts.googleapis.com' in html,
             'Loading spinner': 'spinner' in html,
             'Error handling': 'error-banner' in html,

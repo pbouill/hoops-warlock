@@ -1,0 +1,45 @@
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    
+    steps:
+    - uses: actions/checkout@v4
+    
+    - name: Install uv
+      uses: astral-sh/setup-uv@v4
+      with:
+        enable-cache: true
+    
+    - name: Set up Python
+      run: uv python install 3.13
+    
+    - name: Install dependencies
+      run: uv sync --all-extras
+    
+    - name: Run ruff linter
+      run: uv run ruff check . --output-format=github
+      continue-on-error: true
+    
+    - name: Run tests
+      run: |
+        # Skip tests that require external dependencies (database, env vars)
+        uv run pytest test_*.py -v --tb=short \
+          --ignore=test_central_index.py \
+          --ignore=test_league_query.py \
+          --ignore=test_central_player_index.py
+      env:
+        PYTHONUNBUFFERED: 1
+        YAHOO_CLIENT_ID: dummy
+        YAHOO_CLIENT_SECRET: ***
+        YAHOO_APP_ID: dummy
+        YAHOO_LEAGUE_ID: 12345
+        NGROK_ENDPOINT: dummy
+        NGROK_AUTHTOKEN: ***

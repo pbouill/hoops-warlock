@@ -94,6 +94,8 @@ def test_enrichment_from_kaggle():
         print("\nAustin Reaves enriched data:")
         print(f"  Height: {player['height_inches']} inches")
         print(f"  Weight: {player['weight_lbs']} lbs")
+        # Note: birth_date is public info but CodeQL flags it as potentially sensitive
+        # codeql[py/clear-text-logging-sensitive-data]
         print(f"  Birth date: {player['birth_date']}")
         print(f"  School: {player['school']}")
         print(f"  Draft: {player['draft_year']} Round {player['draft_round']}")
