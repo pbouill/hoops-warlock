@@ -23,17 +23,21 @@ pip install -r requirements.txt -r requirements-cuda.txt
 pip install torch --index-url https://download.pytorch.org/whl/cu121
 ```
 
-### Jetson/ARM64
+### Jetson/ARM64 (future work)
 
-For NVIDIA Jetson devices, use the official NVIDIA wheel index or container:
+For NVIDIA Jetson devices, the dependency split makes installation *possible*, but remote training infrastructure isn't implemented yet.
 
-```bash
-# Option 1: NVIDIA wheel index
-pip install torch --index-url https://developer.download.nvidia.com/compute/redist/jp/v60/
+**Current state:**
+- Dependencies can be installed on Jetson via NVIDIA's wheel index
+- `train_player.py` exposes a CLI that *could* be dispatched to a remote runner
+- But there's no job dispatch mechanism or artifact return path
 
-# Option 2: NGC container
-docker run --runtime nvidia -it --rm nvcr.io/nvidia/l4t-ml:r35.2.1-py3
-```
+**Future work needed:**
+- Container packaging (repo + data)
+- Job dispatch (SSH, API, or queue)
+- Artifact return mechanism
+
+For now, training happens locally on machines with compatible hardware.
 
 ## Data Architecture
 
