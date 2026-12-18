@@ -34,6 +34,12 @@ from sklearn.metrics import mean_absolute_error, r2_score
 
 from hoops_warlock.central_player_index import CentralPlayerIndex
 from hoops_warlock.feature_engineering import engineer_features, get_feature_columns, TARGETS
+from hoops_warlock.remote_training import (
+    dispatch_job,
+    rf_arrays_from_games,
+    run_server,
+    sequence_arrays_from_games,
+)
 
 # Configure logging
 logging.basicConfig(
@@ -322,30 +328,93 @@ def train_lstm(games_df: pd.DataFrame) -> Dict:
     }
 
 
+def _build_remote_payload(args, games_df) -> Dict:
+    """Build the RPC payload for the selected model type."""
+    if args.model == 'rf':
+        arrays = rf_arrays_from_games(games_df)
+    else:
+        arrays = sequence_arrays_from_games(games_df)
+    return {'model_type': args.model, 'player': args.player, **arrays}
+
+
+def _save_remote_result(out_dir: Path, result: Dict) -> None:
+    """Write a dispatched training result (artifact + metrics) to disk."""
+    model_path = out_dir / f"model{result['artifact_ext']}"
+    with open(model_path, 'wb') as f:
+        f.write(result['artifact'])
+
+    metrics_path = out_dir / 'metrics.json'
+    metrics_data = {
+        'player': result['player'],
+        'model_type': result['model_type'],
+        'timestamp': result['timestamp'],
+        'train_games': result['train_games'],
+        'val_games': result['val_games'],
+        'device': result.get('device'),
+        'torch_version': result.get('torch_version'),
+        'dispatched': True,
+        'metrics': result['metrics'],
+    }
+    with open(metrics_path, 'w') as f:
+        json.dump(metrics_data, f, indent=2)
+
+    logger.info("✓ Remote training complete")
+    logger.info(f"  Model: {model_path}")
+    logger.info(f"  Metrics: {metrics_path}")
+    logger.info(f"  Device: {result.get('device')}")
+
+
 def main():
     parser = argparse.ArgumentParser(description="Train a single player with a single model")
-    parser.add_argument('--player', required=True, help="Player slug (e.g., gordoa01)")
-    parser.add_argument('--model', required=True, choices=['rf', 'transformer', 'lstm'],
+    parser.add_argument('--player', help="Player slug (e.g., gordoa01)")
+    parser.add_argument('--model', choices=['rf', 'transformer', 'lstm'],
                         help="Model type to train")
-    parser.add_argument('--out', required=True, help="Output directory for artifacts")
-    
+    parser.add_argument('--out', help="Output directory for artifacts")
+    parser.add_argument('--remote', metavar='HOST:PORT',
+                        help="Dispatch training to a remote RPC worker instead of training locally")
+    parser.add_argument('--serve', action='store_true',
+                        help="Run as a remote training RPC server (worker mode)")
+    parser.add_argument('--bind', default='0.0.0.0:29500',
+                        help="Bind address for --serve (default: %(default)s)")
+
     args = parser.parse_args()
-    
+
+    # Worker mode: serve training jobs over RPC. Data preparation happens on
+    # the dispatcher, so the worker needs no database access.
+    if args.serve:
+        run_server(bind=args.bind)
+        return
+
+    if not (args.player and args.model and args.out):
+        parser.error("--player, --model, and --out are required (unless --serve)")
+
     # Create output directory
     out_dir = Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
-    
+
     logger.info(f"Training {args.model} model for {args.player}")
     logger.info(f"Output directory: {out_dir}")
-    
-    # Load data
+
+    # Load data (always local — the remote worker receives prepared arrays)
     try:
         games_df = load_player_data(args.player)
     except Exception as e:
         logger.error(f"Failed to load data: {e}")
         sys.exit(1)
-    
-    # Train model
+
+    # Remote dispatch mode
+    if args.remote:
+        logger.info(f"Dispatching to remote worker {args.remote}")
+        try:
+            payload = _build_remote_payload(args, games_df)
+            result = dispatch_job(args.remote, payload)
+        except Exception as e:
+            logger.error(f"Remote training failed: {e}")
+            sys.exit(1)
+        _save_remote_result(out_dir, result)
+        return
+
+    # Local training mode
     try:
         if args.model == 'rf':
             result = train_random_forest(games_df)
