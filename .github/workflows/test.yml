@@ -32,11 +32,12 @@ jobs:
     
     - name: Run tests
       run: |
-        # Skip tests that require external dependencies (database, env vars)
+        # Skip tests that require external dependencies (database, env vars, torch)
         pytest test_*.py -v --tb=short \
           --ignore=test_central_index.py \
           --ignore=test_league_query.py \
-          --ignore=test_central_player_index.py
+          --ignore=test_central_player_index.py \
+          --ignore=test_transformer_validation.py
       env:
         PYTHONUNBUFFERED: 1
         YAHOO_CLIENT_ID: dummy
