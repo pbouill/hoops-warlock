@@ -32,6 +32,10 @@ jobs:
     
     - name: Run tests
       run: |
-        pytest test_*.py -v --tb=short
+        # Skip tests that require external dependencies (database, env vars)
+        pytest test_*.py -v --tb=short \
+          --ignore=test_central_index.py \
+          --ignore=test_league_query.py \
+          --ignore=test_central_player_index.py
       env:
         PYTHONUNBUFFERED: 1
