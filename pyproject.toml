@@ -1,0 +1,83 @@
+[build-system]
+requires = ["setuptools>=61.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "hoops-warlock"
+version = "0.1.0"
+description = "Yahoo fantasy hoops optimization wizardry"
+readme = "README.md"
+requires-python = ">=3.13"
+license = {text = "MIT"}
+authors = [
+    {name = "hoops-warlock contributors"}
+]
+
+# Core dependencies (CPU-only)
+dependencies = [
+    "numpy>=2.0.0",
+    "pandas>=2.0.0",
+    "pyarrow>=15.0.0",
+    "scikit-learn>=1.4.0",
+    "xgboost>=2.0.0",
+    "torch>=2.0.0",
+    "fastapi>=0.115.11",
+    "uvicorn>=0.34.0",
+    "sqlalchemy>=2.0.39",
+    "requests>=2.31.0",
+    "httpx>=0.28.1",
+    "beautifulsoup4>=4.12.0",
+    "lxml>=5.0.0",
+    "selenium>=4.18.0",
+    "kagglehub>=0.2.0",
+    "nba-api>=1.11.0",
+    "basketball-reference-scraper>=2.0.0",
+    "python-dotenv>=1.0.1",
+    "pyyaml>=6.0",
+    "tqdm>=4.66.0",
+    "click>=8.1.0",
+    "itsdangerous>=2.2.0",
+    "authlib>=1.5.1",
+]
+
+[project.optional-dependencies]
+# CUDA/GPU support (opt-in)
+cuda = [
+    "cuda-bindings>=13.0.0",
+    "cuda-pathfinder>=1.0.0",
+    "cuda-toolkit>=13.0.0",
+    "nvidia-cublas-cu12>=12.0.0",
+    "nvidia-cuda-cccl-cu12>=12.0.0",
+    "nvidia-cuda-cupti-cu12>=12.0.0",
+    "nvidia-cuda-nvrtc-cu12>=12.0.0",
+    "nvidia-cuda-runtime-cu12>=12.0.0",
+    "nvidia-cudnn-cu12>=9.0.0",
+    "nvidia-cufft-cu12>=11.0.0",
+    "nvidia-cufile-cu12>=1.0.0",
+    "nvidia-cusolver-cu12>=11.0.0",
+    "nvidia-cusparse-cu12>=12.0.0",
+    "nvidia-cusparselt-cu12>=0.6.0",
+    "nvidia-nccl-cu12>=2.20.0",
+    "nvidia-nvjitlink-cu12>=12.0.0",
+    "nvidia-nvshmem-cu12>=3.0.0",
+    "nvidia-nvtx-cu12>=12.0.0",
+    "triton>=3.0.0",
+]
+
+# Development dependencies
+dev = [
+    "pytest>=8.0.0",
+    "ruff>=0.3.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/pbouill/hoops-warlock"
+Repository = "https://github.com/pbouill/hoops-warlock"
+Issues = "https://github.com/pbouill/hoops-warlock/issues"
+
+[tool.setuptools]
+packages = ["hoops_warlock"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py313"

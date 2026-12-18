@@ -4,23 +4,29 @@ Yahoo fantasy hoops optimization wizardry.
 
 ## Installation
 
-### CPU-only (default)
+### Core dependencies (CPU-only)
 
 For training on machines without GPUs:
 
 ```bash
-pip install -r requirements.txt
+pip install -e .
 ```
 
 This installs the core dependencies including CPU-only PyTorch.
 
-### GPU support (CUDA)
+### With GPU support (CUDA)
 
 For training on machines with NVIDIA GPUs:
 
 ```bash
-pip install -r requirements.txt -r requirements-cuda.txt
+pip install -e ".[cuda]"
 pip install torch --index-url https://download.pytorch.org/whl/cu121
+```
+
+### With development tools
+
+```bash
+pip install -e ".[dev]"
 ```
 
 ### Other architectures (ARM64, etc.)
