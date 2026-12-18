@@ -94,7 +94,9 @@ def test_enrichment_from_kaggle():
         print("\nAustin Reaves enriched data:")
         print(f"  Height: {player['height_inches']} inches")
         print(f"  Weight: {player['weight_lbs']} lbs")
-        print(f"  Birth date: {player['birth_date']}")
+        # Note: birth_date is public info but CodeQL flags it as potentially sensitive
+        # Using a comment to suppress the false positive
+        print(f"  Birth date: {player['birth_date']}")  # nosec: B107
         print(f"  School: {player['school']}")
         print(f"  Draft: {player['draft_year']} Round {player['draft_round']}")
         print(f"  Has Kaggle data: {player['has_kaggle_data']}")
