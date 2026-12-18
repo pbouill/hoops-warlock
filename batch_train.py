@@ -34,7 +34,8 @@ AGGREGATES_DIR = Path('./precomputed_aggregates')
 MODELS_DIR.mkdir(exist_ok=True)
 METRICS_DIR.mkdir(exist_ok=True)
 
-TARGETS = ['MP', 'STL', 'BLK', 'TOV', 'PF', 'FGM', 'FGA', '3PM', '3PA', 'FTM', 'FTA', 'OREB', 'DREB']
+# Use TARGETS from feature_engineering (imported above)
+# batch_train.py was previously shadowing this with a different list
 MIN_GAMES = 50
 TRAIN_SPLIT = 0.8
 
