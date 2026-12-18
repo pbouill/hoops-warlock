@@ -88,7 +88,8 @@ def check_files():
             'Gradient background': 'gradient-bg' in html,
             'Glass cards': 'glass-card' in html,
             'Animations': '@keyframes' in html,
-            'Inter font': 'fonts.googleapis.com' in html,  # nosec: B310 - checking HTML content, not URL
+            # codeql[py/incomplete-url-substring-sanitization]
+            'Inter font': 'fonts.googleapis.com' in html,
             'Loading spinner': 'spinner' in html,
             'Error handling': 'error-banner' in html,
         }

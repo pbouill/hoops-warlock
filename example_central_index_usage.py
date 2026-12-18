@@ -59,7 +59,8 @@ def example_2_player_profile():
         print(f"Height: {player['height_inches']} inches ({player['height_inches'] // 12}'{player['height_inches'] % 12})")
         print(f"Weight: {player['weight_lbs']} lbs")
         # Note: birth_date is public info but CodeQL flags it as potentially sensitive
-        print(f"Birth date: {player['birth_date']}")  # nosec: B107
+        # codeql[py/clear-text-logging-sensitive-data]
+        print(f"Birth date: {player['birth_date']}")
         print(f"School: {player['school']}")
         print(f"Country: {player['country']}")
         print(f"\nIdentifiers:")
