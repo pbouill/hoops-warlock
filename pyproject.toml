@@ -68,6 +68,10 @@ Issues = "https://github.com/pbouill/hoops-warlock/issues"
 requires = ["uv_build>=0.13.15,<0.14.0"]
 build-backend = "uv_build"
 
+[tool.uv.build-backend]
+# Flat layout: package lives at repo root (hoops_warlock/), not src/hoops_warlock/
+module-root = ""
+
 [dependency-groups]
 dev = [
     "pytest>=8.0.0",

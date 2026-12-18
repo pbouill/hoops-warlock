@@ -9,37 +9,48 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
-    
+
     steps:
     - uses: actions/checkout@v4
-    
+
     - name: Set up Python
       uses: actions/setup-python@v5
       with:
         python-version: '3.13'
-    
+
     - name: Install uv
       run: pip install uv
-    
+
     - name: Install dependencies
       run: uv sync --all-extras
-    
+
     - name: Run ruff linter
       run: uv run ruff check . --output-format=github
       continue-on-error: true
-    
+
     - name: Run tests
       run: |
-        # Skip tests that require external dependencies (database, env vars)
-        uv run pytest test_*.py -v --tb=short \
+        # Directory discovery so --ignore applies (explicit file globs bypass it).
+        # Skipped here because they need resources CI does not have:
+        #   - test_central_index.py, test_central_player_index.py: require app.db
+        #   - test_league_query.py: requires live Yahoo API + YAHOO_LEAGUE_ID
+        #   - test_two_pass_system.py: script (needs app.db + trained models), not a pytest test
+        #   - test_transformer_validation.py: imports aaron_gordon_transformer, moved to legacy_backup in #9
+        #   - legacy_backup_*/: archived code, not part of the active suite
+        uv run pytest . -v --tb=short \
           --ignore=test_central_index.py \
           --ignore=test_league_query.py \
-          --ignore=test_central_player_index.py
+          --ignore=test_central_player_index.py \
+          --ignore=test_two_pass_system.py \
+          --ignore=test_transformer_validation.py \
+          --ignore=legacy_backup_20261214_141700 \
+          --ignore=legacy_backup_20261218_043022 \
+          --ignore=.venv
       env:
         PYTHONUNBUFFERED: 1
         YAHOO_CLIENT_ID: dummy
-        YAHOO_CLIENT_SECRET: ***
+        YAHOO_CLIENT_SECRET: "***"
         YAHOO_APP_ID: dummy
         YAHOO_LEAGUE_ID: 12345
         NGROK_ENDPOINT: dummy
-        NGROK_AUTHTOKEN: ***
+        NGROK_AUTHTOKEN: "***"
