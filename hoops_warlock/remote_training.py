@@ -75,8 +75,22 @@ DISPATCHER_NAME = "dispatcher"
 # Model definitions (shared by dispatcher-side extraction and worker training)
 # ---------------------------------------------------------------------------
 
+# Categorical token channels emitted by sequence_arrays_from_games, in order.
+CAT_CHANNELS = ["opponent_team", "day_of_week"]
+DOW_VOCAB = 7  # day_of_week is always 0-6
+
+
 class TransformerModel(nn.Module):
-    """Transformer for sequential game prediction."""
+    """Transformer for sequential game prediction.
+
+    Categorical channels (opponent_team, day_of_week) arrive as integer token
+    ids in ``cat`` of shape ``(batch, seq_len, n_cat_channels)``. Each is
+    embedded, the embeddings are concatenated, projected to ``d_model`` and
+    ADDED to the projected numeric features before the encoder. When no vocab
+    is supplied (``team_vocab == dow_vocab == 0``) the model behaves exactly
+    like the original numeric-only version, keeping old constructors and
+    state_dicts compatible.
+    """
 
     def __init__(
         self,
@@ -86,10 +100,16 @@ class TransformerModel(nn.Module):
         num_layers: int = 2,
         output_dim: int = len(TARGETS),
         seq_len: int = SEQUENCE_LENGTH,
+        team_vocab: int = 0,
+        dow_vocab: int = 0,
+        emb_dim: int = 8,
     ):
         super().__init__()
         self.input_projection = nn.Linear(input_dim, d_model)
         self.pos_encoding = nn.Parameter(torch.randn(seq_len, d_model))
+        self.team_vocab = team_vocab
+        self.dow_vocab = dow_vocab
+        self._build_cat_embeddings(emb_dim, d_model)
 
         encoder_layer = nn.TransformerEncoderLayer(
             d_model=d_model,
@@ -101,9 +121,32 @@ class TransformerModel(nn.Module):
         self.transformer = nn.TransformerEncoder(encoder_layer, num_layers=num_layers)
         self.output_head = nn.Linear(d_model, output_dim)
 
-    def forward(self, x):
+    def _build_cat_embeddings(self, emb_dim: int, out_dim: int) -> None:
+        """Create nn.Embedding per active categorical channel + a fusion layer."""
+        self.team_embedding = (
+            nn.Embedding(self.team_vocab, emb_dim) if self.team_vocab > 0 else None
+        )
+        self.dow_embedding = nn.Embedding(self.dow_vocab, emb_dim) if self.dow_vocab > 0 else None
+        n_emb = (emb_dim if self.team_embedding is not None else 0) + (
+            emb_dim if self.dow_embedding is not None else 0
+        )
+        self.cat_projection = nn.Linear(n_emb, out_dim) if n_emb > 0 else None
+
+    def _fuse_cats(self, x, cat):
+        """Embed categorical ids and add them to the projected numeric tensor."""
+        if cat is None or self.cat_projection is None:
+            return x
+        parts = []
+        if self.team_embedding is not None:
+            parts.append(self.team_embedding(cat[..., 0]))
+        if self.dow_embedding is not None:
+            parts.append(self.dow_embedding(cat[..., 1]))
+        return x + self.cat_projection(torch.cat(parts, dim=-1))
+
+    def forward(self, x, cat=None):
         _, seq_len, _ = x.shape
         x = self.input_projection(x)
+        x = self._fuse_cats(x, cat)
         x = x + self.pos_encoding[:seq_len].unsqueeze(0)
         x = self.transformer(x)
         x = x[:, -1, :]  # last timestep
@@ -111,7 +154,12 @@ class TransformerModel(nn.Module):
 
 
 class LSTMModel(nn.Module):
-    """LSTM for sequential game prediction."""
+    """LSTM for sequential game prediction.
+
+    Categorical channels are handled exactly as in :class:`TransformerModel`:
+    embedded, concatenated, projected to ``hidden_dim`` and added to the input
+    features before the LSTM. Vocab sizes of 0 disable the embeddings.
+    """
 
     def __init__(
         self,
@@ -119,18 +167,49 @@ class LSTMModel(nn.Module):
         hidden_dim: int = 64,
         num_layers: int = 2,
         output_dim: int = len(TARGETS),
+        team_vocab: int = 0,
+        dow_vocab: int = 0,
+        emb_dim: int = 8,
     ):
         super().__init__()
+        # Numeric input projection: gives the fused categorical embeddings a
+        # hidden_dim-wide tensor to add into before the LSTM.
+        self.input_projection = nn.Linear(input_dim, hidden_dim)
         self.lstm = nn.LSTM(
-            input_dim,
+            hidden_dim,
             hidden_dim,
             num_layers=num_layers,
             batch_first=True,
             dropout=0.1 if num_layers > 1 else 0,
         )
         self.output_head = nn.Linear(hidden_dim, output_dim)
+        self.team_vocab = team_vocab
+        self.dow_vocab = dow_vocab
+        self._build_cat_embeddings(emb_dim, hidden_dim)
 
-    def forward(self, x):
+    def _build_cat_embeddings(self, emb_dim: int, out_dim: int) -> None:
+        self.team_embedding = (
+            nn.Embedding(self.team_vocab, emb_dim) if self.team_vocab > 0 else None
+        )
+        self.dow_embedding = nn.Embedding(self.dow_vocab, emb_dim) if self.dow_vocab > 0 else None
+        n_emb = (emb_dim if self.team_embedding is not None else 0) + (
+            emb_dim if self.dow_embedding is not None else 0
+        )
+        self.cat_projection = nn.Linear(n_emb, out_dim) if n_emb > 0 else None
+
+    def _fuse_cats(self, x, cat):
+        if cat is None or self.cat_projection is None:
+            return x
+        parts = []
+        if self.team_embedding is not None:
+            parts.append(self.team_embedding(cat[..., 0]))
+        if self.dow_embedding is not None:
+            parts.append(self.dow_embedding(cat[..., 1]))
+        return x + self.cat_projection(torch.cat(parts, dim=-1))
+
+    def forward(self, x, cat=None):
+        x = self.input_projection(x)
+        x = self._fuse_cats(x, cat)
         lstm_out, _ = self.lstm(x)
         return self.output_head(lstm_out[:, -1, :])
 
@@ -156,6 +235,13 @@ def sequence_arrays_from_games(games_df) -> dict[str, Any]:
     Mirrors the local GameSequenceDataset windowing: ``sequences[i]`` is the
     feature block for games ``[i, i+seq_len)`` and ``targets[i]`` is the target
     row for game ``i + seq_len``.
+
+    Also emits ``cat_sequences``: an integer array of the same windowed shape
+    ``(count, seq_len, n_cat_channels)`` holding categorical token ids in
+    :data:`CAT_CHANNELS` order (opponent_team, day_of_week), plus the vocab
+    sizes ``team_vocab`` / ``dow_vocab`` the models need to build their
+    embedding tables. Existing keys (``sequences``, ``targets``) are unchanged,
+    so numeric-only consumers keep working.
     """
     df = games_df.sort_values("date").reset_index(drop=True)
     seq_cols = [
@@ -170,6 +256,9 @@ def sequence_arrays_from_games(games_df) -> dict[str, Any]:
 
     seq_feat = df[seq_cols].to_numpy(dtype=np.float32)
     tgt = df[TARGETS].to_numpy(dtype=np.float32)
+    cat_feat = np.stack(
+        [_opponent_team_ids(df), _day_of_week_ids(df)], axis=-1
+    ).astype(np.int64)
 
     n = len(df)
     if n <= SEQUENCE_LENGTH:
@@ -187,8 +276,51 @@ def sequence_arrays_from_games(games_df) -> dict[str, Any]:
     # Keep only windows that have a following target game (matches the local
     # GameSequenceDataset: len(dataset) == n - SEQUENCE_LENGTH).
     sequences = np.ascontiguousarray(np.transpose(windows, (0, 2, 1))[:count])
+    cat_windows = sliding_window_view(cat_feat, window_shape=(SEQUENCE_LENGTH,), axis=0)
+    cat_sequences = np.ascontiguousarray(np.transpose(cat_windows, (0, 2, 1))[:count])
     targets = tgt[SEQUENCE_LENGTH : SEQUENCE_LENGTH + count]
-    return {"sequences": sequences, "targets": targets}
+    team_vocab = int(cat_feat[:, 0].max()) + 1 if n else 1
+    return {
+        "sequences": sequences,
+        "targets": targets,
+        "cat_sequences": cat_sequences,
+        "team_vocab": team_vocab,
+        "dow_vocab": DOW_VOCAB,
+    }
+
+
+def _opponent_team_ids(df) -> np.ndarray:
+    """Deterministic opponentteamName -> token-id array (int64).
+
+    Ids come from a sorted-unique team-name map starting at 1; id 0 is
+    reserved for unknown/missing names. The stray int8 ``opponent_team``
+    column (dropped by get_feature_columns) is deliberately ignored — token
+    ids are always derived from ``opponentteamName``.
+    """
+    if "opponentteamName" not in df.columns:
+        return np.zeros(len(df), dtype=np.int64)
+    names = df["opponentteamName"].astype("string")
+    id_map = {name: i + 1 for i, name in enumerate(sorted(names.dropna().unique()))}
+    return names.map(id_map).fillna(0).to_numpy(dtype=np.int64)
+
+
+def _day_of_week_ids(df) -> np.ndarray:
+    """Day-of-week token ids (0-6, int64) for the sequence channels.
+
+    Uses an existing 0-6 ``day_of_week`` column when present, otherwise
+    derives it from ``date``. Anything unparseable becomes 0.
+    """
+    if "day_of_week" in df.columns:
+        dow = pd_to_numeric(df["day_of_week"])
+    elif "date" in df.columns:
+        import pandas as pd
+
+        dt = pd.to_datetime(df["date"], errors="coerce").dt
+        # pandas >= 2.2 renamed dayofweek -> day_of_week; support both.
+        dow = (dt.day_of_week if hasattr(dt, "day_of_week") else dt.dayofweek).astype("float64")
+    else:
+        return np.zeros(len(df), dtype=np.int64)
+    return dow.fillna(0.0).clip(0, 6).to_numpy(dtype=np.int64)
 
 
 def pd_to_numeric(series):
@@ -266,9 +398,19 @@ def train_rf(payload: dict[str, Any]) -> dict[str, Any]:
 
 
 def train_torch(payload: dict[str, Any], kind: str) -> dict[str, Any]:
-    """Train a Transformer or LSTM on dispatched sequence arrays."""
+    """Train a Transformer or LSTM on dispatched sequence arrays.
+
+    Optional categorical token channels arrive as ``cat_sequences`` (int64,
+    shape ``(n, seq_len, n_cat_channels)`` in :data:`CAT_CHANNELS` order) with
+    ``team_vocab`` / ``dow_vocab`` sizes. When absent, the models train in
+    numeric-only mode exactly as before.
+    """
     sequences = np.asarray(payload["sequences"], dtype=np.float32)
     targets = np.asarray(payload["targets"], dtype=np.float32)
+    cat = payload.get("cat_sequences")
+    cat_sequences = np.asarray(cat, dtype=np.int64) if cat is not None else None
+    team_vocab = int(payload.get("team_vocab", 0))
+    dow_vocab = int(payload.get("dow_vocab", 0))
 
     epochs = int(payload.get("epochs", 50))
     batch_size = int(payload.get("batch_size", 32))
@@ -278,6 +420,9 @@ def train_torch(payload: dict[str, Any], kind: str) -> dict[str, Any]:
     device = _resolve_device()
     seq_tensor = torch.from_numpy(sequences).to(device)
     tgt_tensor = torch.from_numpy(targets).to(device)
+    cat_tensor = (
+        torch.from_numpy(cat_sequences).to(device) if cat_sequences is not None else None
+    )
 
     input_dim = sequences.shape[-1]
     if kind == "transformer":
@@ -286,17 +431,24 @@ def train_torch(payload: dict[str, Any], kind: str) -> dict[str, Any]:
             d_model=int(payload.get("d_model", 64)),
             nhead=int(payload.get("nhead", 4)),
             num_layers=int(payload.get("num_layers", 2)),
+            team_vocab=team_vocab,
+            dow_vocab=dow_vocab,
         ).to(device)
     elif kind == "lstm":
         model = LSTMModel(
             input_dim=input_dim,
             hidden_dim=int(payload.get("hidden_dim", 64)),
             num_layers=int(payload.get("num_layers", 2)),
+            team_vocab=team_vocab,
+            dow_vocab=dow_vocab,
         ).to(device)
     else:
         raise ValueError(f"Unknown torch model kind: {kind}")
 
-    dataset = torch.utils.data.TensorDataset(seq_tensor, tgt_tensor)
+    if cat_tensor is not None:
+        dataset = torch.utils.data.TensorDataset(seq_tensor, cat_tensor, tgt_tensor)
+    else:
+        dataset = torch.utils.data.TensorDataset(seq_tensor, tgt_tensor)
     dataloader = torch.utils.data.DataLoader(dataset, batch_size=batch_size, shuffle=True)
 
     optimizer = optim.Adam(model.parameters(), lr=0.001)
@@ -305,9 +457,14 @@ def train_torch(payload: dict[str, Any], kind: str) -> dict[str, Any]:
     model.train()
     for epoch in range(epochs):
         total_loss = 0.0
-        for seq, tgt in dataloader:
+        for batch in dataloader:
+            if cat_tensor is not None:
+                seq, cat_b, tgt = batch
+            else:
+                seq, tgt = batch
+                cat_b = None
             optimizer.zero_grad()
-            loss = criterion(model(seq), tgt)
+            loss = criterion(model(seq, cat_b), tgt)
             loss.backward()
             optimizer.step()
             total_loss += loss.item()
@@ -322,7 +479,8 @@ def train_torch(payload: dict[str, Any], kind: str) -> dict[str, Any]:
         preds = []
         trues = []
         for i in range(eval_start, len(dataset)):
-            p = model(seq_tensor[i].unsqueeze(0))
+            cat_i = cat_tensor[i].unsqueeze(0) if cat_tensor is not None else None
+            p = model(seq_tensor[i].unsqueeze(0), cat_i)
             preds.append(p.squeeze(0).cpu().numpy())
             trues.append(tgt_tensor[i].cpu().numpy())
     all_preds = np.vstack(preds)
@@ -388,6 +546,8 @@ def predict_job(payload: dict[str, Any]) -> dict[str, Any]:
     kind = payload["model_type"]
     artifact = payload["artifact"]
     sequences = np.asarray(payload["sequences"], dtype=np.float32)
+    cat = payload.get("cat_sequences")
+    cat_sequences = np.asarray(cat, dtype=np.int64) if cat is not None else None
 
     input_dim = sequences.shape[-1]
     device = _resolve_device()
@@ -397,12 +557,16 @@ def predict_job(payload: dict[str, Any]) -> dict[str, Any]:
             d_model=int(payload.get("d_model", 64)),
             nhead=int(payload.get("nhead", 4)),
             num_layers=int(payload.get("num_layers", 2)),
+            team_vocab=int(payload.get("team_vocab", 0)),
+            dow_vocab=int(payload.get("dow_vocab", 0)),
         )
     elif kind == "lstm":
         model = LSTMModel(
             input_dim=input_dim,
             hidden_dim=int(payload.get("hidden_dim", 64)),
             num_layers=int(payload.get("num_layers", 2)),
+            team_vocab=int(payload.get("team_vocab", 0)),
+            dow_vocab=int(payload.get("dow_vocab", 0)),
         )
     else:
         raise ValueError(f"Unknown model_type: {kind}")
@@ -414,7 +578,11 @@ def predict_job(payload: dict[str, Any]) -> dict[str, Any]:
 
     with torch.no_grad():
         seq_tensor = torch.from_numpy(sequences).to(device)
-        preds = model(seq_tensor).cpu().numpy()
+        if cat_sequences is not None:
+            cat_tensor = torch.from_numpy(cat_sequences).to(device)
+            preds = model(seq_tensor, cat_tensor).cpu().numpy()
+        else:
+            preds = model(seq_tensor).cpu().numpy()
 
     return {
         "predictions": preds,

@@ -83,6 +83,85 @@ def test_train_job_transformer_direct():
     assert set(result["metrics"].keys()) == set(rt.TARGETS)
 
 
+def _games_df(n: int = 25):
+    """Small synthetic engineered-games frame for sequence-array tests."""
+    import pandas as pd
+
+    rng = np.random.default_rng(3)
+    df = pd.DataFrame(
+        {
+            "date": pd.date_range("2024-01-01", periods=n, freq="D"),
+            # 4 distinct teams; one row deliberately missing an opponent.
+            "opponentteamName": [None if i == 5 else f"Team {i % 4}" for i in range(n)],
+        }
+    )
+    for col in [
+        "points", "reboundsTotal", "assists", "steals", "blocks", "turnovers", "MP",
+        "days_rest", "is_home", "back_to_back",
+        "team_pts_avg", "team_reb_avg", "team_ast_avg",
+    ]:
+        df[col] = rng.random(n) * 10
+    for target in rt.TARGETS:
+        df[target] = rng.random(n) * 5
+    return df
+
+
+def test_sequence_arrays_categorical_channels():
+    """sequence_arrays_from_games emits aligned integer categorical channels."""
+    arrays = rt.sequence_arrays_from_games(_games_df())
+
+    count = 25 - rt.SEQUENCE_LENGTH
+    assert arrays["sequences"].shape == (count, rt.SEQUENCE_LENGTH, 13)
+    cats = arrays["cat_sequences"]
+    assert cats.shape == (count, rt.SEQUENCE_LENGTH, 2)
+    assert cats.dtype == np.int64
+
+    team_ids, dow_ids = cats[..., 0], cats[..., 1]
+    # 4 named teams get ids 1..4; the missing opponent maps to reserved id 0.
+    assert arrays["team_vocab"] == 5
+    assert team_ids.min() == 0 and team_ids.max() == 4
+    assert arrays["dow_vocab"] == 7
+    assert dow_ids.min() >= 0 and dow_ids.max() <= 6
+
+
+def _torch_payload_with_cats(kind: str) -> dict:
+    arrays = rt.sequence_arrays_from_games(_games_df())
+    return {
+        "model_type": kind,
+        "player": "test_player",
+        **arrays,
+        "epochs": 2,
+        "batch_size": 8,
+    }
+
+
+def test_train_job_transformer_with_categoricals():
+    """Transformer trains end-to-end with opponent_team / day_of_week channels."""
+    result = rt.train_job(_torch_payload_with_cats("transformer"))
+
+    assert result["model_type"] == "transformer"
+    assert isinstance(result["artifact"], bytes) and len(result["artifact"]) > 0
+    assert set(result["metrics"].keys()) == set(rt.TARGETS)
+
+    # The artifact must carry the embedding tables, sized by the vocab.
+    import io
+
+    import torch
+
+    state = torch.load(io.BytesIO(result["artifact"]), weights_only=True)
+    assert state["team_embedding.weight"].shape[0] == 5
+    assert state["dow_embedding.weight"].shape[0] == 7
+
+
+def test_train_job_lstm_with_categoricals():
+    """LSTM trains end-to-end with the categorical channels (tiny, 2 epochs)."""
+    result = rt.train_job(_torch_payload_with_cats("lstm"))
+
+    assert result["model_type"] == "lstm"
+    assert isinstance(result["artifact"], bytes) and len(result["artifact"]) > 0
+    assert set(result["metrics"].keys()) == set(rt.TARGETS)
+
+
 def _wait_for_server(proc: subprocess.Popen, port: int, timeout: float = 120.0) -> None:
     """Block until the worker's RPC store port accepts connections.
 
