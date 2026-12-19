@@ -39,6 +39,18 @@ def _rf_payload(seed: int = 0, n: int = 60, d: int = 5) -> dict:
     }
 
 
+def test_targets_mirror_feature_engineering():
+    """The worker-local TARGETS must stay in lockstep with feature_engineering.
+
+    remote_training keeps its own TARGETS copy so it imports with only torch +
+    numpy (the worker has no pandas). If feature_engineering.TARGETS ever drifts,
+    the worker would silently mislabel prediction columns, so pin them equal here.
+    """
+    from hoops_warlock.feature_engineering import TARGETS as FE_TARGETS
+
+    assert rt.TARGETS == list(FE_TARGETS)
+
+
 def test_train_job_rf_direct():
     """train_job trains RF from arrays and returns metrics + a pickle artifact."""
     result = rt.train_job(_rf_payload())

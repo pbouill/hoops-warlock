@@ -47,21 +47,22 @@ import logging
 import pickle
 import socket
 import sys
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from typing import Any
 
 import numpy as np
 import torch
-from sklearn.ensemble import RandomForestRegressor
-from sklearn.metrics import mean_absolute_error, r2_score
-from sklearn.preprocessing import StandardScaler
 from torch import nn, optim
 from torch.distributed import rpc
 from torch.distributed.rpc import TensorPipeRpcBackendOptions
 
-from .feature_engineering import TARGETS, get_feature_columns
-
 logger = logging.getLogger(__name__)
+
+# Target stat names. Mirrors hoops_warlock.feature_engineering.TARGETS; kept
+# local (and asserted equal in tests) so this module imports with only
+# torch + numpy — the training worker has no pandas/sklearn installed.
+TARGETS = ["STL", "BLK", "TOV", "FGM", "FGA", "3PM", "3PA", "FTM", "FTA", "OREB", "DREB", "AST"]
 
 SEQUENCE_LENGTH = 10
 TRAIN_SPLIT = 0.8
@@ -140,6 +141,9 @@ class LSTMModel(nn.Module):
 
 def rf_arrays_from_games(games_df) -> dict[str, Any]:
     """Extract RandomForest inputs (X, y, feature_cols) from engineered games."""
+    # Dispatcher-only path; feature_engineering pulls pandas, so import lazily.
+    from .feature_engineering import get_feature_columns
+
     feature_cols = get_feature_columns(games_df)
     X = games_df[feature_cols].to_numpy(dtype=np.float32)
     y = games_df[TARGETS].to_numpy(dtype=np.float32)
@@ -202,17 +206,27 @@ def _resolve_device() -> torch.device:
 
 
 def _metrics_from_predictions(y_true: np.ndarray, y_pred: np.ndarray) -> dict[str, dict[str, float]]:
+    """Per-target MAE and R^2 via numpy, so the worker needs no sklearn."""
     metrics: dict[str, dict[str, float]] = {}
     for i, target in enumerate(TARGETS):
+        yt = y_true[:, i]
+        yp = y_pred[:, i]
+        ss_res = float(np.sum((yt - yp) ** 2))
+        ss_tot = float(np.sum((yt - yt.mean()) ** 2))
         metrics[target] = {
-            "mae": float(mean_absolute_error(y_true[:, i], y_pred[:, i])),
-            "r2": float(r2_score(y_true[:, i], y_pred[:, i])),
+            "mae": float(np.mean(np.abs(yt - yp))),
+            "r2": float(1.0 - ss_res / ss_tot) if ss_tot > 0 else 0.0,
         }
     return metrics
 
 
 def train_rf(payload: dict[str, Any]) -> dict[str, Any]:
     """Train a RandomForest on dispatched arrays. Returns model + metrics."""
+    # sklearn is dispatcher/RF-only; import lazily so torch-only workers can
+    # import this module without sklearn installed.
+    from sklearn.ensemble import RandomForestRegressor
+    from sklearn.preprocessing import StandardScaler
+
     X = np.asarray(payload["X"], dtype=np.float32)
     y = np.asarray(payload["y"], dtype=np.float32)
     feature_cols = payload["feature_cols"]
@@ -267,9 +281,18 @@ def train_torch(payload: dict[str, Any], kind: str) -> dict[str, Any]:
 
     input_dim = sequences.shape[-1]
     if kind == "transformer":
-        model = TransformerModel(input_dim=input_dim).to(device)
+        model = TransformerModel(
+            input_dim=input_dim,
+            d_model=int(payload.get("d_model", 64)),
+            nhead=int(payload.get("nhead", 4)),
+            num_layers=int(payload.get("num_layers", 2)),
+        ).to(device)
     elif kind == "lstm":
-        model = LSTMModel(input_dim=input_dim).to(device)
+        model = LSTMModel(
+            input_dim=input_dim,
+            hidden_dim=int(payload.get("hidden_dim", 64)),
+            num_layers=int(payload.get("num_layers", 2)),
+        ).to(device)
     else:
         raise ValueError(f"Unknown torch model kind: {kind}")
 
@@ -355,16 +378,89 @@ def train_job(payload: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
+def predict_job(payload: dict[str, Any]) -> dict[str, Any]:
+    """Generate predictions from a serialized model + input sequences.
+
+    Worker-side inference entry point, used to benchmark "generation" time on
+    the worker's hardware. ``payload`` carries the model artifact (state_dict
+    bytes produced by :func:`train_job`) plus the input ``sequences``.
+    """
+    kind = payload["model_type"]
+    artifact = payload["artifact"]
+    sequences = np.asarray(payload["sequences"], dtype=np.float32)
+
+    input_dim = sequences.shape[-1]
+    device = _resolve_device()
+    if kind == "transformer":
+        model = TransformerModel(
+            input_dim=input_dim,
+            d_model=int(payload.get("d_model", 64)),
+            nhead=int(payload.get("nhead", 4)),
+            num_layers=int(payload.get("num_layers", 2)),
+        )
+    elif kind == "lstm":
+        model = LSTMModel(
+            input_dim=input_dim,
+            hidden_dim=int(payload.get("hidden_dim", 64)),
+            num_layers=int(payload.get("num_layers", 2)),
+        )
+    else:
+        raise ValueError(f"Unknown model_type: {kind}")
+
+    state = torch.load(io.BytesIO(artifact), map_location=device, weights_only=True)
+    model.load_state_dict(state)
+    model.to(device)
+    model.eval()
+
+    with torch.no_grad():
+        seq_tensor = torch.from_numpy(sequences).to(device)
+        preds = model(seq_tensor).cpu().numpy()
+
+    return {
+        "predictions": preds,
+        "device": str(device),
+        "n": int(preds.shape[0]),
+        "torch_version": torch.__version__,
+    }
+
+
 # ---------------------------------------------------------------------------
 # RPC plumbing
 # ---------------------------------------------------------------------------
 
 def _backend_options(init_method: str) -> TensorPipeRpcBackendOptions:
+    # Restrict TensorPipe to the libuv (TCP) transport. Left to itself it also
+    # probes InfiniBand (ibv) and CUDA-IPC channels, which hard-fails on hosts
+    # without IB hardware (e.g. CI runners) with "makeIbvAddress ... Invalid
+    # argument". We only ever move CPU numpy arrays / bytes over the wire, so uv
+    # is sufficient and the probe is pure downside.
     return TensorPipeRpcBackendOptions(
         init_method=init_method,
         num_worker_threads=8,
         rpc_timeout=3600.0,  # long training runs
+        _transports=["uv"],
     )
+
+
+@contextmanager
+def _rpc_session(name: str, rank: int, init_method: str):
+    """Own the full RPC lifecycle so shutdown always runs.
+
+    ``init_rpc`` blocks until the peer joins; ``shutdown`` blocks until every
+    rank leaves. Pairing them in a context manager guarantees the agent is torn
+    down even if the body raises, so a failed dispatch cannot leave a worker
+    orphaned mid-rendezvous.
+    """
+    rpc.init_rpc(
+        name=name,
+        rank=rank,
+        world_size=2,
+        rpc_backend_options=_backend_options(init_method),
+    )
+    try:
+        yield
+    finally:
+        rpc.shutdown()
 
 
 def run_server(bind: str = DEFAULT_BIND, name: str = WORKER_NAME) -> None:
@@ -381,14 +477,8 @@ def run_server(bind: str = DEFAULT_BIND, name: str = WORKER_NAME) -> None:
         name,
         init_method,
     )
-    rpc.init_rpc(
-        name=name,
-        rank=0,
-        world_size=2,
-        rpc_backend_options=_backend_options(init_method),
-    )
-    logger.info("Dispatcher connected; serving training jobs")
-    rpc.shutdown()
+    with _rpc_session(name, rank=0, init_method=init_method):
+        logger.info("Dispatcher connected; serving training jobs")
     logger.info("RPC server shut down")
 
 
@@ -400,17 +490,8 @@ def dispatch_job(worker_addr: str, payload: dict[str, Any], name: str = DISPATCH
     host, port = worker_addr.rsplit(":", 1)
     init_method = f"tcp://{host}:{port}"
 
-    rpc.init_rpc(
-        name=name,
-        rank=1,
-        world_size=2,
-        rpc_backend_options=_backend_options(init_method),
-    )
-    try:
-        result = rpc.rpc_sync(WORKER_NAME, train_job, args=(payload,))
-    finally:
-        rpc.shutdown()
-    return result
+    with _rpc_session(name, rank=1, init_method=init_method):
+        return rpc.rpc_sync(WORKER_NAME, train_job, args=(payload,))
 
 
 def _local_address() -> str:

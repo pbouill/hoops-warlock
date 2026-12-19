@@ -141,9 +141,17 @@ def load_player_data(player_slug: str) -> pd.DataFrame:
         raise ValueError(f"Player {player_slug} has no kaggle_person_id mapping")
     
     games_df = central_index.load_kaggle_data_in_memory('PlayerStatistics.csv')
-    
-    # Filter to player
-    player_games = games_df[games_df['personId'] == kaggle_person_id].copy()
+
+    # Filter to player. The Kaggle CSV stores personId as float64 while the DB
+    # maps kaggle_person_id as text, so compare on a normalized float to avoid
+    # a silent float==str mismatch that yields zero games. (Float comparison is
+    # safe here: personIds are small integers well within float64's exact range,
+    # and the column may contain NaN rows that int64 casting would reject.)
+    try:
+        person_id = float(kaggle_person_id)
+    except (TypeError, ValueError):
+        raise ValueError(f"Player {player_slug} has an invalid kaggle_person_id: {kaggle_person_id!r}")
+    player_games = games_df[games_df['personId'] == person_id].copy()
     
     if len(player_games) < MIN_GAMES:
         raise ValueError(f"Player {player_slug} has only {len(player_games)} games, need {MIN_GAMES}")
