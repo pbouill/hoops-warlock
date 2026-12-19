@@ -214,9 +214,8 @@ def test_designed_columns_present_as_features():
               'fta', 'oreb', 'dreb', 'ast', 'pf', 'pm']
     raw_last_10 = [f'{s}_last_{i}' for s in shorts for i in range(1, 11)]
     last_season = [f'{s}_last_season' for s in shorts[:14]]
-    variance = ([f'{s}_std_last_10' for s in shorts[:14]] +
-                [f'{s}_trend_ratio' for s in shorts[:14]] +
-                ['dnp_count_last_10', 'mp_trend', 'b2b_count_last_10'])
+    variance = ([f'{s}_trend_ratio' for s in shorts[:14]] +
+                ['b2b_count_last_10'])
     h2h = [f'{p}_{st}_{i}' for p in ('h2h', 'opp_h2h')
            for st in ('pts', 'reb', 'ast', 'stl', 'blk', 'tov', 'pm', 'is_home')
            for i in range(1, 6)]
@@ -229,8 +228,16 @@ def test_designed_columns_present_as_features():
             assert pd.api.types.is_float_dtype(eng[c]), f"{c} is not float"
             assert not eng[c].isna().any(), f"{c} contains NaN"
 
-    # Counts: 150 + 14 + 31 + 80 = 275 designed columns
+    # P3 base finalization pruned the variance family: the per-stat
+    # *_std_last_10, dnp_count_last_10 and mp_trend columns are derivable from
+    # the raw last-10 columns and must NOT reappear as features.
+    removed = ([f'{s}_std_last_10' for s in shorts[:14]] +
+               ['dnp_count_last_10', 'mp_trend'])
+    leaked_removed = [c for c in removed if c in feat_cols]
+    assert not leaked_removed, f"pruned variance columns reappeared: {leaked_removed}"
+
+    # Counts: 150 + 14 + 15 + 80 = 259 designed columns
     assert len(raw_last_10) == 150
     assert len(last_season) == 14
-    assert len(variance) == 31
+    assert len(variance) == 15
     assert len(h2h) == 80
