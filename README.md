@@ -38,7 +38,9 @@ For hardware other than x86_64 with CUDA GPUs, use the appropriate wheel index f
 pip install torch --index-url <hardware-specific-index>
 ```
 
-The dependency split makes installation possible on various hardware, but remote training infrastructure isn't implemented yet. See issue #13 for planned remote dispatch via PyTorch RPC.
+The dependency split makes installation possible on various hardware. Remote
+training dispatch is implemented via PyTorch RPC — see
+[Remote training](#remote-training-pytorch-rpc) below.
 
 ## Data Architecture
 
@@ -97,6 +99,47 @@ python train_player.py --player gordoa01 --model lstm --out ./output/gordoa01_ls
 ```bash
 python batch_train.py
 ```
+
+## Remote training (PyTorch RPC)
+
+Training can be dispatched to a remote worker over PyTorch RPC. The dispatcher
+loads and engineers features locally, ships prepared arrays to the worker, and
+writes the returned model + metrics to disk. The worker needs only the core
+dependencies installed (torch / scikit-learn / numpy) — no database, no Yahoo
+credentials — and trains on whatever hardware it has (CUDA if available, else
+CPU).
+
+### Start a worker
+
+On the machine with the GPU (or CPU) you want to train on:
+
+```bash
+python -m hoops_warlock.remote_training serve --bind 0.0.0.0:29500
+```
+
+The server blocks until a dispatcher connects. Both ends must be able to import
+`hoops_warlock` and should run the same torch version for a reliable rendezvous.
+
+### Dispatch a job
+
+From the machine with the data:
+
+```bash
+python train_player.py --player gordoa01 --model rf \
+    --out ./output/gordoa01_rf --remote <worker-host>:29500
+```
+
+`--remote` accepts `transformer` and `lstm` as well. The result lands in the
+same `--out` directory as a local run (`model.pkl` / `model.pt` + `metrics.json`,
+with `device` and `torch_version` recorded).
+
+### Notes
+
+- Data never leaves the dispatcher as tensors: only numpy arrays go over the
+  wire, and the worker returns a serialized CPU model. CUDA tensors are never
+  sent over RPC.
+- `torch.distributed.rpc` is deprecated as of torch 2.16 but remains the
+  supported path for this dispatch; revisit if it is removed upstream.
 
 ## Testing
 
