@@ -23,6 +23,7 @@ import logging
 from pathlib import Path
 
 from .injury_filter import filter_out_injured_players, get_player_slug_mapping
+from .feature_registry import BaseFeatureSet
 import sqlite3
 
 logger = logging.getLogger(__name__)
@@ -1396,20 +1397,19 @@ def engineer_features(
     return df
 
 
-def get_feature_columns(df: pd.DataFrame) -> list:
-    """
-    Get list of feature columns (excluding targets and metadata).
-    
-    Args:
-        df: DataFrame with engineered features
-    
-    Returns:
-        List of feature column names
+def _legacy_feature_columns(df: pd.DataFrame) -> list:
+    """REFERENCE ONLY — pre-P1 exclusion-list feature selection.
+
+    Kept so ``test_feature_registry.py`` can prove ``BaseFeatureSet.for_rf()``
+    is behavior-identical (same columns, same order) to the legacy implementation
+    that ``get_feature_columns`` used before the feature-architecture P1 wiring.
+    Production paths use ``get_feature_columns`` -> ``BaseFeatureSet.for_rf()``.
+    Do not call this directly.
     """
     # Exclude targets, metadata, and actual game stats (we only use rolling averages as inputs)
     exclude_cols = (
-        TARGETS + 
-        ['date', 'gameDate', 'comment', 'gameId', 'personId', 
+        TARGETS +
+        ['date', 'gameDate', 'comment', 'gameId', 'personId',
          'firstName', 'lastName', 'playerteamCity', 'playerteamName',
          'opponentteamCity', 'opponentteamName', 'gameType', 'gameLabel',
          'gameSubLabel', 'seriesGameNumber', 'playerteamId', 'opponentteamId',
@@ -1426,7 +1426,24 @@ def get_feature_columns(df: pd.DataFrame) -> list:
          # dtype filter below would silently drop them anyway)
          'opponent_team', 'position']
     )
-    
-    feature_cols = [c for c in df.columns if c not in exclude_cols and df[c].dtype in [np.float64, np.int64, int, float]]
-    
-    return feature_cols
+
+    return [c for c in df.columns
+            if c not in exclude_cols and df[c].dtype in [np.float64, np.int64, int, float]]
+
+
+def get_feature_columns(df: pd.DataFrame) -> list:
+    """
+    Get list of feature columns (excluding targets and metadata).
+
+    Delegates to the typed feature base (P1 of docs/feature_architecture.md):
+    ``BaseFeatureSet(df).for_rf()`` is the tree-safe projection. Behavior is
+    preserved — ``test_feature_registry.py`` enforces equivalence with the legacy
+    exclusion-list implementation (``_legacy_feature_columns``).
+
+    Args:
+        df: DataFrame with engineered features
+
+    Returns:
+        List of feature column names
+    """
+    return BaseFeatureSet(df).for_rf()
