@@ -93,6 +93,8 @@ def _games_df(n: int = 25):
             "date": pd.date_range("2024-01-01", periods=n, freq="D"),
             # 4 distinct teams; one row deliberately missing an opponent.
             "opponentteamName": [None if i == 5 else f"Team {i % 4}" for i in range(n)],
+            # day_of_week 0-6 -> a LOW_CARD_CAT embedding channel.
+            "day_of_week": [i % 7 for i in range(n)],
         }
     )
     for col in [
@@ -107,21 +109,36 @@ def _games_df(n: int = 25):
 
 
 def test_sequence_arrays_categorical_channels():
-    """sequence_arrays_from_games emits aligned integer categorical channels."""
+    """sequence_arrays_from_games projects the base into dense + embedding channels.
+
+    for_torch() routes CONTINUOUS/BINARY to numeric channels and every categorical
+    (LOW_CARD_CAT / HIGH_CARD_ID) to an embedding channel mapped through the base
+    vocab (id 0 = unknown). Raw current-game stats are leakage-excluded, so the
+    synthetic frame's dense width is the engineered context columns, not the box score.
+    """
     arrays = rt.sequence_arrays_from_games(_games_df())
 
     count = 25 - rt.SEQUENCE_LENGTH
-    assert arrays["sequences"].shape == (count, rt.SEQUENCE_LENGTH, 13)
+    n_numeric = len(arrays["numeric_cols"])
+    n_cat = len(arrays["embedding_cols"])
+    assert arrays["sequences"].shape == (count, rt.SEQUENCE_LENGTH, n_numeric)
     cats = arrays["cat_sequences"]
-    assert cats.shape == (count, rt.SEQUENCE_LENGTH, 2)
+    assert cats.shape == (count, rt.SEQUENCE_LENGTH, n_cat)
     assert cats.dtype == np.int64
 
-    team_ids, dow_ids = cats[..., 0], cats[..., 1]
-    # 4 named teams get ids 1..4; the missing opponent maps to reserved id 0.
-    assert arrays["team_vocab"] == 5
+    # Embedding channels are exactly the categoricals; one vocab size each.
+    assert set(arrays["embedding_cols"]) == {"opponentteamName", "day_of_week"}
+    assert len(arrays["cat_vocabs"]) == n_cat
+    assert all(v > 0 for v in arrays["cat_vocabs"])
+
+    # opponentteamName: 4 named teams -> ids 1..4; the missing row -> reserved 0.
+    opp_idx = arrays["embedding_cols"].index("opponentteamName")
+    team_ids = cats[..., opp_idx]
+    assert arrays["cat_vocabs"][opp_idx] == 5
     assert team_ids.min() == 0 and team_ids.max() == 4
-    assert arrays["dow_vocab"] == 7
-    assert dow_ids.min() >= 0 and dow_ids.max() <= 6
+
+    # No prediction target may leak into the dense channels.
+    assert not (set(arrays["numeric_cols"]) & set(rt.TARGETS))
 
 
 def _torch_payload_with_cats(kind: str) -> dict:
@@ -136,21 +153,24 @@ def _torch_payload_with_cats(kind: str) -> dict:
 
 
 def test_train_job_transformer_with_categoricals():
-    """Transformer trains end-to-end with opponent_team / day_of_week channels."""
+    """Transformer trains end-to-end with the categorical embedding channels."""
     result = rt.train_job(_torch_payload_with_cats("transformer"))
 
     assert result["model_type"] == "transformer"
     assert isinstance(result["artifact"], bytes) and len(result["artifact"]) > 0
     assert set(result["metrics"].keys()) == set(rt.TARGETS)
 
-    # The artifact must carry the embedding tables, sized by the vocab.
+    # The artifact must carry one embedding table per categorical channel, sized
+    # by cat_vocabs (observed values + 1 for the reserved unknown id).
     import io
 
     import torch
 
+    arrays = rt.sequence_arrays_from_games(_games_df())
     state = torch.load(io.BytesIO(result["artifact"]), weights_only=True)
-    assert state["team_embedding.weight"].shape[0] == 5
-    assert state["dow_embedding.weight"].shape[0] == 7
+    assert len(arrays["cat_vocabs"]) == len(arrays["embedding_cols"])
+    for i, vocab_size in enumerate(arrays["cat_vocabs"]):
+        assert state[f"cat_embeddings.{i}.weight"].shape[0] == vocab_size
 
 
 def test_train_job_lstm_with_categoricals():
