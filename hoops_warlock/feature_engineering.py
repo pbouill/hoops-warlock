@@ -1125,10 +1125,12 @@ def engineer_features(
         if col in df.columns:
             df[col] = df[col].fillna(0)
     
-    # Opponent team (tokenized)
+    # Opponent team / position (tokenized categorical codes, int8).
+    # These are metadata encodings, NOT model features: get_feature_columns()
+    # excludes them explicitly (its dtype filter would silently drop int8).
     if 'opponentteamName' in df.columns:
         df['opponent_team'] = df['opponentteamName'].astype('category').cat.codes
-    
+
     # Player position (tokenized)
     if 'startingPosition' in df.columns:
         df['position'] = df['startingPosition'].astype('category').cat.codes
@@ -1152,13 +1154,12 @@ def engineer_features(
     # Load player positions for top-n context
     player_positions = _get_player_positions()
     
-    # Load player demographics for top-n context
-    try:
-        from .player_demographics import load_player_demographics
-        player_demographics = load_player_demographics()
-    except Exception as e:
-        logger.warning(f"Could not load player demographics: {e}")
-        player_demographics = {}
+    # Player demographics (age/experience) loading is deferred to the
+    # generalized-model pipeline: load_player_demographics() is inherently
+    # per-slug (queries app.db `players` by player_slug) and there is no bulk
+    # variant nor a reliable slug here. compute_topn_context treats
+    # player_demographics as unused/compatibility-only, so pass None.
+    player_demographics = None
     
     # SYMMETRIC TEAM CONTEXT: Compute ALL team features for both player's team and opponent
     # This ensures parity by construction: one function, called twice, with different prefixes
@@ -1388,7 +1389,7 @@ def engineer_features(
         # Pad with zeros if disabled or no full_dataset
         # Generate the full feature template for padding
         sample_ctx = compute_topn_context('', pd.Timestamp.now(), pd.DataFrame(), top_n=top_n)
-        for k, v in sample_ctx.items():
+        for k in sample_ctx:
             df[f'teammate_{k.split(f"top{top_n}_")[1]}'] = 0
             df[f'opponent_{k.split(f"top{top_n}_")[1]}'] = 0
 
@@ -1420,7 +1421,10 @@ def get_feature_columns(df: pd.DataFrame) -> list:
          'MP', 'STL', 'BLK', 'TOV', 'FGM', 'FGA', '3PM', '3PA', 'FTM', 'FTA', 'OREB', 'DREB', 'AST', 'PF',
          # Exclude raw stat columns that we don't use
          'numMinutes', 'points', 'reboundsTotal', 'assists', 'steals', 'blocks', 'turnovers',
-         'fieldGoalsPercentage', 'threePointersPercentage', 'freeThrowsPercentage']
+         'fieldGoalsPercentage', 'threePointersPercentage', 'freeThrowsPercentage',
+         # Tokenized categorical codes (int8 metadata, not model features; the
+         # dtype filter below would silently drop them anyway)
+         'opponent_team', 'position']
     )
     
     feature_cols = [c for c in df.columns if c not in exclude_cols and df[c].dtype in [np.float64, np.int64, int, float]]
