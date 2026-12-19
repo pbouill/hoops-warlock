@@ -228,7 +228,7 @@ class BaseFeatureSet:
     def for_torch(self) -> tuple[list[str], list[str]]:
         """Neural view (P3): type-driven split of the base into dense numeric
         channels and categorical embedding channels. Replaces the hardcoded
-        ``seq_cols`` + ``CAT_CHANNELS`` in ``remote_training``.
+        ``seq_cols`` + categorical channels in ``remote_training``.
 
         Returns a plain tuple ``(numeric_cols, embedding_cols)`` — two ordered
         lists of column names in ``df`` column order. A tuple keeps the contract

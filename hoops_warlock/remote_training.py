@@ -75,10 +75,6 @@ DISPATCHER_NAME = "dispatcher"
 # Model definitions (shared by dispatcher-side extraction and worker training)
 # ---------------------------------------------------------------------------
 
-# Categorical token channels emitted by sequence_arrays_from_games, in order.
-CAT_CHANNELS = ["opponent_team", "day_of_week"]
-DOW_VOCAB = 7  # day_of_week is always 0-6
-
 
 class TransformerModel(nn.Module):
     """Transformer for sequential game prediction.
@@ -290,40 +286,6 @@ def sequence_arrays_from_games(games_df) -> dict[str, Any]:
         "numeric_cols": numeric_cols,
         "vocabs": vocabs_out,
     }
-
-
-def _opponent_team_ids(df) -> np.ndarray:
-    """Deterministic opponentteamName -> token-id array (int64).
-
-    Ids come from a sorted-unique team-name map starting at 1; id 0 is
-    reserved for unknown/missing names. The stray int8 ``opponent_team``
-    column (dropped by get_feature_columns) is deliberately ignored — token
-    ids are always derived from ``opponentteamName``.
-    """
-    if "opponentteamName" not in df.columns:
-        return np.zeros(len(df), dtype=np.int64)
-    names = df["opponentteamName"].astype("string")
-    id_map = {name: i + 1 for i, name in enumerate(sorted(names.dropna().unique()))}
-    return names.map(id_map).fillna(0).to_numpy(dtype=np.int64)
-
-
-def _day_of_week_ids(df) -> np.ndarray:
-    """Day-of-week token ids (0-6, int64) for the sequence channels.
-
-    Uses an existing 0-6 ``day_of_week`` column when present, otherwise
-    derives it from ``date``. Anything unparseable becomes 0.
-    """
-    if "day_of_week" in df.columns:
-        dow = pd_to_numeric(df["day_of_week"])
-    elif "date" in df.columns:
-        import pandas as pd
-
-        dt = pd.to_datetime(df["date"], errors="coerce").dt
-        # pandas >= 2.2 renamed dayofweek -> day_of_week; support both.
-        dow = (dt.day_of_week if hasattr(dt, "day_of_week") else dt.dayofweek).astype("float64")
-    else:
-        return np.zeros(len(df), dtype=np.int64)
-    return dow.fillna(0.0).clip(0, 6).to_numpy(dtype=np.int64)
 
 
 def pd_to_numeric(series):
