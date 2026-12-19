@@ -156,8 +156,12 @@ def load_player_data(player_slug: str) -> pd.DataFrame:
     if len(player_games) < MIN_GAMES:
         raise ValueError(f"Player {player_slug} has only {len(player_games)} games, need {MIN_GAMES}")
     
-    # Engineer features
-    player_games = engineer_features(player_games)
+    # Engineer features. Pass the full Kaggle frame as full_dataset so the
+    # head-to-head (and team-context) features can be computed in this
+    # single-player/remote-dispatch path too. NOTE: this makes engineer_features
+    # O(n_player_games x len(games_df)) for the context loops — significantly
+    # slower than the previous no-full_dataset path for large frames.
+    player_games = engineer_features(player_games, full_dataset=games_df, enable_topn=True)
     
     logger.info(f"Loaded {len(player_games)} games for {player_slug}")
     return player_games

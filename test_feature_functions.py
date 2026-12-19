@@ -15,7 +15,7 @@ logger = logging.getLogger(__name__)
 # Import the feature engineering functions
 from hoops_warlock.feature_engineering import (
     compute_team_context, 
-    compute_top8_context,
+    compute_topn_context,
     compute_raw_last_10_stats,
     compute_last_season_avg,
     compute_h2h_raw_stats
@@ -81,8 +81,8 @@ def test_feature_functions():
     logger.info(f"   ✓ Computed {len(h2h_stats)} features")
     logger.info(f"   Sample: h2h_pts_1={h2h_stats.get('h2h_pts_1', 'N/A'):.2f}")
     
-    # Test compute_top8_context with configurable parameters
-    logger.info("\n4. Testing compute_top8_context with top_n=5, window=3...")
+    # Test compute_topn_context with configurable parameters
+    logger.info("\n4. Testing compute_topn_context with top_n=5, window=3...")
     # Create minimal dataset
     test_team_data = pd.DataFrame({
         'playerteamName': ['Team A'] * 10,
@@ -101,7 +101,7 @@ def test_feature_functions():
         'startingPosition': ['PG', 'SG', 'SF', 'PF', 'C'] * 2
     })
     
-    top5_ctx = compute_top8_context(
+    top5_ctx = compute_topn_context(
         team_name='Team A',
         game_date=pd.Timestamp('2024-02-01'),
         full_dataset=test_team_data,
@@ -124,7 +124,7 @@ def test_feature_functions():
     logger.info("=" * 60)
     logger.info("✓ All feature functions working correctly")
     logger.info("✓ compute_h2h_raw_stats: 35 features (7 stats × 5 games)")
-    logger.info("✓ compute_top8_context: configurable top_n and window")
+    logger.info("✓ compute_topn_context: configurable top_n and window")
     logger.info("✓ Feature naming uses dynamic top{N} prefix")
     logger.info("\n✓ Feature engineering test PASSED")
     

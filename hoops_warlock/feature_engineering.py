@@ -13,7 +13,7 @@ Features:
 - Tokenized opponent team and position
 - Team aggregates (teammate and opponent context)
 - Player recent stats (rolling averages)
-- Per-player context (top 8 teammates/opponents with full stats)
+- Per-player context (top-n teammates/opponents with full stats)
 """
 
 import pandas as pd
@@ -23,6 +23,7 @@ import logging
 from pathlib import Path
 
 from .injury_filter import filter_out_injured_players, get_player_slug_mapping
+from .feature_registry import BaseFeatureSet
 import sqlite3
 
 logger = logging.getLogger(__name__)
@@ -254,12 +255,54 @@ def compute_fantasy_stats(predictions: dict) -> dict:
     }
 
 
+def _build_team_index(full_dataset: pd.DataFrame) -> dict[str, pd.DataFrame]:
+    """Pre-group full_dataset by team so compute_team_context scans only the rows
+    involving a given team instead of the entire frame on every call.
+
+    Each entry maps team_name -> all player-game rows where that team is either the
+    player's team (playerteamName) or the opponent (opponentteamName), sorted by
+    gameDate. These are exactly the rows the per-call filters would select from
+    full_dataset, so computed features are byte-identical -- only faster. Built once
+    per engineer_features call (two groupbys over the frame) instead of
+    O(player_rows x frame_size) rescans inside the loop.
+
+    Memory: only the columns compute_team_context actually reads are kept (a slim
+    copy), so the index costs ~2x the slim frame, not ~2x the full one. Without this
+    the concat of all teams' rows can exceed available RAM on the 1.6M-row frame.
+    """
+    ctx_cols = [
+        'playerteamName', 'opponentteamName', 'gameDate', 'points', 'reboundsTotal',
+        'assists', 'steals', 'blocks', 'turnovers', 'fieldGoalsPercentage',
+        'freeThrowsPercentage', 'threePointersPercentage', 'win',
+        # Superset for compute_topn_context (shared index, memory-lean slim copy):
+        'personId', 'numMinutes', 'foulsPersonal', 'reboundsOffensive',
+        'reboundsDefensive', 'plusMinusPoints', 'startingPosition',
+    ]
+    slim_cols = [c for c in ctx_cols if c in full_dataset.columns]
+    slim = full_dataset[slim_cols]
+
+    parts: dict[str, list[pd.DataFrame]] = {}
+    for team_col in ('playerteamName', 'opponentteamName'):
+        if team_col not in slim.columns:
+            continue
+        for team, grp in slim.groupby(team_col):
+            team = str(team)
+            if team not in parts:
+                parts[team] = []
+            parts[team].append(grp)
+    return {
+        team: pd.concat(chunks, ignore_index=True).sort_values('gameDate')
+        for team, chunks in parts.items()
+    }
+
+
 def compute_team_context(
     team_name: str,
     game_date: pd.Timestamp,
     full_dataset: pd.DataFrame,
     team_coords: dict,
-    window: int = 4
+    window: int = 4,
+    team_index: "dict | None" = None,
 ) -> Dict[str, float]:
     """
     Compute ALL team-context features for a given team on a given game date.
@@ -292,18 +335,30 @@ def compute_team_context(
             'days_off': 2, 'back_to_back': 0
         }
     
+    # Base frame: rows involving this team (as the player's team OR the opponent).
+    # With a pre-built team_index this is a cheap slice of ~one team's games instead
+    # of a full scan of full_dataset; the filters below are unchanged, so results are
+    # byte-identical -- only faster. Falls back to a single scan when no index passed.
+    if team_index is not None and team_name in team_index:
+        involving = team_index[team_name]
+    else:
+        involving = full_dataset[
+            (full_dataset['playerteamName'] == team_name) |
+            (full_dataset['opponentteamName'] == team_name)
+        ]
+
     # Get last N team games before this date
-    team_games = full_dataset[
-        (full_dataset['playerteamName'] == team_name) &
-        (full_dataset['gameDate'] < game_date)
+    team_games = involving[
+        (involving['playerteamName'] == team_name) &
+        (involving['gameDate'] < game_date)
     ]
     recent_dates = sorted(team_games['gameDate'].unique(), reverse=True)[:window]
     recent_games = team_games[team_games['gameDate'].isin(recent_dates)]
     
     # Get opponent stats for "points allowed"
-    opp_games = full_dataset[
-        (full_dataset['opponentteamName'] == team_name) &
-        (full_dataset['gameDate'] < game_date)
+    opp_games = involving[
+        (involving['opponentteamName'] == team_name) &
+        (involving['gameDate'] < game_date)
     ]
     recent_opp_dates = sorted(opp_games['gameDate'].unique(), reverse=True)[:window]
     recent_opp_games = opp_games[opp_games['gameDate'].isin(recent_opp_dates)]
@@ -329,19 +384,18 @@ def compute_team_context(
         points_allowed = 0
     
     # Win percentage (current season, .500 for first game)
-    all_team_games = full_dataset[
-        ((full_dataset['playerteamName'] == team_name) | 
-         (full_dataset['opponentteamName'] == team_name)) &
-        (full_dataset['gameDate'] < game_date)
-    ]
+    all_team_games = involving[involving['gameDate'] < game_date]
     if len(all_team_games) > 0:
-        wins = 0
-        for _, g in all_team_games.iterrows():
-            if g['playerteamName'] == team_name and g['win'] == 1:
-                wins += 1
-            elif g['opponentteamName'] == team_name and g['win'] == 0:
-                wins += 1
-        win_pct = wins / len(all_team_games)
+        # Vectorized equivalent of the old per-row iterrows counter: a row counts as
+        # a win for team_name iff (team is the player's team and win==1) or (team was
+        # the opponent and win==0). The two conditions are mutually exclusive, so the
+        # boolean sum equals the original if/elif tally exactly.
+        won = (
+            (all_team_games['playerteamName'] == team_name) & (all_team_games['win'] == 1)
+        ) | (
+            (all_team_games['opponentteamName'] == team_name) & (all_team_games['win'] == 0)
+        )
+        win_pct = won.sum() / len(all_team_games)
     else:
         win_pct = 0.5
     
@@ -410,7 +464,7 @@ def compute_team_context(
     }
 
 
-def compute_top8_context(
+def compute_topn_context(
     team_name: str,
     game_date: pd.Timestamp,
     full_dataset: pd.DataFrame,
@@ -419,21 +473,21 @@ def compute_top8_context(
     top_n: int = 8,
     injury_filter: bool = False,
     player_positions: Optional[dict] = None,
-    player_demographics: Optional[dict] = None
+    player_demographics: Optional[dict] = None,
+    team_index: "dict | None" = None,
 ) -> Dict[str, float]:
     """
     Compute top-N teammate/opponent feature vector for a given team.
-    
+
     This function is called TWICE per game: once for teammates, once for opponents.
     Returns a feature vector for each of the top N players.
-    
+
     Features per player:
-    - Player ID (tokenized): 1 dim
-    - Position one-hot: 6 dims (PG, SG, SF, PF, C, NONE)
+    - Position one-hot: 5 dims (PG, SG, SF, PF, C)
     - Basic stats from last N games: MP, PTS, AST, BLK, STL, TOV, PF, OREB, DREB, PLUS_MINUS: 10 dims
-    
-    Total: 17 dims × N players per context (teammates or opponents)
-    
+
+    Total: 15 dims × N players per context (teammates or opponents)
+
     Args:
         team_name: Team name
         game_date: Current game date
@@ -444,37 +498,47 @@ def compute_top8_context(
         injury_filter: Whether to filter out injured players (default: False)
         player_positions: Dict mapping personId to position token (for fallback)
         player_demographics: Dict mapping personId to {'age': float, 'experience': float} (unused, kept for compatibility)
-    
+        team_index: Pre-built team index from _build_team_index (optional, for performance)
+
     Returns:
         Dict with features: top{N}_{i}_{stat} for i in 0-(N-1), stat in all feature dims
     """
     if player_positions is None:
         player_positions = {}
-    
-    # Position one-hot encoding
-    position_onehot = ['PG', 'SG', 'SF', 'PF', 'C', 'NONE']
-    
+
+    # Position one-hot encoding (NONE removed — raw id dropped, position one-hot kept)
+    position_onehot = ['PG', 'SG', 'SF', 'PF', 'C']
+
     # Basic stats (including plus/minus)
     basic_stats = ['mp', 'pts', 'ast', 'blk', 'stl', 'tov', 'pf', 'oreb', 'dreb', 'plus_minus']
-    
-    # Build feature template
+
+    # Build feature template (no raw id — noise for per-player models)
     feature_template = {}
     for i in range(top_n):
-        feature_template[f'top{top_n}_{i}_id'] = 0
         for pos in position_onehot:
             feature_template[f'top{top_n}_{i}_pos_{pos.lower()}'] = 0
         for stat in basic_stats:
             feature_template[f'top{top_n}_{i}_{stat}'] = 0
-    
+
     if not team_name or pd.isna(game_date):
         return feature_template
-    
-    # Get last N team games before this date
-    team_games = full_dataset[
-        (full_dataset['playerteamName'] == team_name) &
-        (full_dataset['gameDate'] < game_date)
-    ]
-    
+
+    # Get last N team games before this date.
+    # With a pre-built team_index this is a cheap slice of ~one team's rows instead
+    # of a full scan of full_dataset; the filters below are unchanged, so results are
+    # identical -- only faster. Falls back to a single scan when no index passed.
+    if team_index is not None and team_name in team_index:
+        team_games = team_index[team_name]
+        team_games = team_games[
+            (team_games['playerteamName'] == team_name) &
+            (team_games['gameDate'] < game_date)
+        ]
+    else:
+        team_games = full_dataset[
+            (full_dataset['playerteamName'] == team_name) &
+            (full_dataset['gameDate'] < game_date)
+        ]
+
     if exclude_player_id is not None:
         team_games = team_games[team_games['personId'] != exclude_player_id]
     
@@ -540,7 +604,7 @@ def compute_top8_context(
         pos_label = pos_map.get(pos_token, 'NONE')
         
         player_features.append({
-            'id': pid,
+            '_pid': pid,  # tie-breaker for deterministic sort; NOT emitted
             'pos_label': pos_label,
             'mp': avg_mp,
             'pts': avg_pts,
@@ -553,18 +617,20 @@ def compute_top8_context(
             'dreb': avg_dreb,
             'plus_minus': avg_plus_minus
         })
-    
+
     # Sort by minutes and take top N
-    player_features.sort(key=lambda x: x['mp'], reverse=True)
+    # Sort by minutes descending, with personId as deterministic tie-breaker
+    # (without it, equal-mp players order depends on row iteration order, which
+    # differs between the team_index path and the direct-scan fallback)
+    player_features.sort(key=lambda x: (-x['mp'], x['_pid']))
     top_players = player_features[:top_n]
-    
-    # Build feature dict
+
+    # Build feature dict (no raw id — noise for per-player models without embeddings)
     result = feature_template.copy()
     for i in range(top_n):
         if i < len(top_players):
             p = top_players[i]
-            result[f'top{top_n}_{i}_id'] = p['id']
-            
+
             # Position one-hot
             for pos in position_onehot:
                 result[f'top{top_n}_{i}_pos_{pos.lower()}'] = 1.0 if p['pos_label'] == pos else 0.0
@@ -923,6 +989,48 @@ def compute_variance_features(
     return result
 
 
+def _add_designed_player_features(df: pd.DataFrame) -> pd.DataFrame:
+    """
+    Add the designed player-level feature groups to a player-games frame.
+
+    For each row, computes (using only games strictly BEFORE that row's date):
+      - compute_raw_last_10_stats -> {short}_last_1 .. {short}_last_10 (15 stats)
+      - compute_last_season_avg   -> {short}_last_season (14 stats)
+      - compute_variance_features -> std/trend-ratio/dnp/b2b/mp-trend family (31)
+
+    The head-to-head features (compute_h2h_raw_stats) are wired separately in
+    engineer_features because they need full_dataset (all players' games).
+
+    df is NOT reordered: the compute functions filter/sort internally, and the
+    caller's positional columns (e.g. game_num) must stay aligned with the
+    original frame. Results are built as a list of dicts + pd.concat (same
+    pattern as the team-context code) to avoid SettingWithCopyWarning noise.
+    """
+    pg = df.copy()
+    pg['gameDate'] = pd.to_datetime(pg['gameDate'], errors='coerce')
+
+    results = []
+    for _, row in pg.iterrows():
+        game_date = row['gameDate']
+        if pd.isna(game_date):
+            results.append({})
+            continue
+        feats = {}
+        feats.update(compute_raw_last_10_stats(pg, game_date))
+        feats.update(compute_last_season_avg(pg, game_date))
+        feats.update(compute_variance_features(pg, game_date))
+        results.append(feats)
+
+    feats_df = pd.DataFrame(results, index=df.index)
+    df = pd.concat([df, feats_df], axis=1)
+
+    # Neural nets propagate NaN; force every new column to finite float.
+    for col in feats_df.columns:
+        df[col] = pd.to_numeric(df[col], errors='coerce').fillna(0.0)
+
+    return df
+
+
 def engineer_features(
     df: pd.DataFrame,
     team_aggregates: Optional[pd.DataFrame] = None,
@@ -932,7 +1040,8 @@ def engineer_features(
     opponent_window: int = 4,
     injury_filter: bool = False,
     team_coords: Optional[dict] = None,
-    top_n: int = 8
+    top_n: int = 8,
+    enable_topn: bool = False,
 ) -> pd.DataFrame:
     """
     Engineer features for training.
@@ -951,7 +1060,18 @@ def engineer_features(
         DataFrame with engineered features
     """
     df = df.copy()
-    
+
+    # Normalize full_dataset's gameDate to datetime once: callers may pass a raw
+    # Kaggle frame with string dates (e.g. train_player.load_player_data). All
+    # team-context and h2h computations compare full_dataset['gameDate'] < game_date.
+    if (
+        full_dataset is not None
+        and 'gameDate' in full_dataset.columns
+        and not pd.api.types.is_datetime64_any_dtype(full_dataset['gameDate'])
+    ):
+        full_dataset = full_dataset.copy()
+        full_dataset['gameDate'] = pd.to_datetime(full_dataset['gameDate'], errors='coerce')
+
     # Load player position mapping for fallback when startingPosition is NaN
     player_positions = _get_player_positions()
     
@@ -974,15 +1094,16 @@ def engineer_features(
     df['AST'] = pd.to_numeric(df['assists'], errors='coerce').fillna(0)
     df['PF'] = pd.to_numeric(df['foulsPersonal'], errors='coerce').fillna(0)
     
-    # Create rolling averages for ALL stats (r5 and r10 windows)
-    # These will be the INPUT features, not the actual game stats
-    for stat in ['MP', 'STL', 'BLK', 'TOV', 'FGM', 'FGA', '3PM', '3PA', 'FTM', 'FTA', 'OREB', 'DREB', 'AST', 'PF']:
-        df[f'{stat.lower()}_r5'] = df[stat].rolling(window=5, min_periods=1).mean().shift(1)
-        df[f'{stat.lower()}_r10'] = df[stat].rolling(window=10, min_periods=1).mean().shift(1)
-        # Fill NaNs from rolling calculations
-        df[f'{stat.lower()}_r5'] = df[f'{stat.lower()}_r5'].fillna(0)
-        df[f'{stat.lower()}_r10'] = df[f'{stat.lower()}_r10'].fillna(0)
-    
+    # Designed feature set (was: rolling _r5/_r10 averages, now replaced).
+    # All four are point-in-time: each looks strictly at games BEFORE the current
+    # row's date, so the target row's own stats never leak into its features.
+    #   - compute_raw_last_10_stats: raw last-10 games incl. DNP (0-minute) rows
+    #   - compute_last_season_avg:   prior-season averages (played games only)
+    #   - compute_variance_features: std/trend-ratio/dnp-count/mp-trend/b2b-count
+    #   - compute_h2h_raw_stats:     last-5 head-to-head matchups, both sides
+    # Per-row cost is O(games) each; see _add_designed_player_features for the loop.
+    df = _add_designed_player_features(df)
+
     # Shooting percentages - REMOVED (redundant with FGM/FGA and FTM/FTA)
     # df['fg_pct'] = df['fieldGoalsPercentage'].fillna(0)
     # df['ft_pct'] = df['freeThrowsPercentage'].fillna(0)
@@ -1005,10 +1126,12 @@ def engineer_features(
         if col in df.columns:
             df[col] = df[col].fillna(0)
     
-    # Opponent team (tokenized)
+    # Opponent team / position (tokenized categorical codes, int8).
+    # These are metadata encodings, NOT model features: get_feature_columns()
+    # excludes them explicitly (its dtype filter would silently drop int8).
     if 'opponentteamName' in df.columns:
         df['opponent_team'] = df['opponentteamName'].astype('category').cat.codes
-    
+
     # Player position (tokenized)
     if 'startingPosition' in df.columns:
         df['position'] = df['startingPosition'].astype('category').cat.codes
@@ -1029,20 +1152,24 @@ def engineer_features(
     if team_coords is None:
         team_coords = _get_team_coords()
     
-    # Load player positions for top-8 context
+    # Load player positions for top-n context
     player_positions = _get_player_positions()
     
-    # Load player demographics for top-8 context
-    try:
-        from .player_demographics import load_player_demographics
-        player_demographics = load_player_demographics()
-    except Exception as e:
-        logger.warning(f"Could not load player demographics: {e}")
-        player_demographics = {}
+    # Player demographics (age/experience) loading is deferred to the
+    # generalized-model pipeline: load_player_demographics() is inherently
+    # per-slug (queries app.db `players` by player_slug) and there is no bulk
+    # variant nor a reliable slug here. compute_topn_context treats
+    # player_demographics as unused/compatibility-only, so pass None.
+    player_demographics = None
     
     # SYMMETRIC TEAM CONTEXT: Compute ALL team features for both player's team and opponent
     # This ensures parity by construction: one function, called twice, with different prefixes
     if 'playerteamName' in df.columns and 'opponentteamName' in df.columns and full_dataset is not None:
+        # Pre-group the full frame by team ONCE so the per-row compute_team_context
+        # calls below slice ~one team's games instead of rescanning the whole frame.
+        # Without this the loop is O(player_rows x full_dataset) -- minutes for a
+        # single player; with it, seconds. Built once, reused for every row.
+        team_index = _build_team_index(full_dataset)
         team_context_list = []
         opp_context_list = []
         
@@ -1053,14 +1180,17 @@ def engineer_features(
             is_home = row.get('is_home', 0)
             
             if not team_name or not opp_team or pd.isna(game_date):
-                # Default values if missing
+                # Default values if missing. BOTH lists must receive an entry or the
+                # two DataFrames below diverge in length and pd.concat raises.
                 team_context_list.append({
                     'team_pts_avg': 0, 'team_reb_avg': 0, 'team_ast_avg': 0,
                     'team_stl_avg': 0, 'team_blk_avg': 0, 'team_tov_avg': 0,
                     'team_fg_pct': 0, 'team_ft_pct': 0, 'team_3p_pct': 0,
                     'team_points_allowed': 0, 'team_win_pct': 0.5,
                     'team_travel_distance': 0, 'team_elevation_change': 0, 'team_timezone_change': 0,
-                    'team_days_off': 2, 'team_back_to_back': 0,
+                    'team_days_off': 2, 'team_back_to_back': 0
+                })
+                opp_context_list.append({
                     'opp_pts_avg': 0, 'opp_reb_avg': 0, 'opp_ast_avg': 0,
                     'opp_stl_avg': 0, 'opp_blk_avg': 0, 'opp_tov_avg': 0,
                     'opp_fg_pct': 0, 'opp_ft_pct': 0, 'opp_3p_pct': 0,
@@ -1076,7 +1206,8 @@ def engineer_features(
                 game_date=game_date,
                 full_dataset=full_dataset,
                 team_coords=team_coords,
-                window=4
+                window=4,
+                team_index=team_index
             )
             
             # Compute team context for opponent team
@@ -1085,7 +1216,8 @@ def engineer_features(
                 game_date=game_date,
                 full_dataset=full_dataset,
                 team_coords=team_coords,
-                window=4
+                window=4,
+                team_index=team_index
             )
             
             # Add to lists with prefixes
@@ -1143,76 +1275,84 @@ def engineer_features(
             df[f'{prefix}_days_off'] = 2
             df[f'{prefix}_back_to_back'] = 0
     
-    # Head-to-head history between the two teams (last 2 games)
-    # Features: each team's avg score in h2h matchups
+    # Head-to-head history: last-5 matchups between the two teams, BOTH sides.
+    # Replaces the old scalar h2h_team_score/h2h_opp_score block.
+    # NOTE: compute_h2h_raw_stats reads individual player-game rows from
+    # full_dataset, so these are per-player-row stats in those matchups,
+    # not true team totals.
+    h2h_stat_names = ['pts', 'reb', 'ast', 'stl', 'blk', 'tov', 'pm', 'is_home']
+    h2h_columns = [
+        f'{prefix}_{stat}_{i}'
+        for prefix in ('h2h', 'opp_h2h')
+        for stat in h2h_stat_names
+        for i in range(1, 6)
+    ]
+
     if 'playerteamName' in df.columns and 'opponentteamName' in df.columns and full_dataset is not None:
-        h2h_team_score = []
-        h2h_opp_score = []
-        
+        # Pre-filter full_dataset once per unique team pair: compute_h2h_raw_stats
+        # only reads rows where the two teams face each other, so this is
+        # semantically identical and avoids re-scanning the full dataset for
+        # every game row.
+        pair_cache = {}
+        h2h_list = []
+
         for idx, row in df.iterrows():
             game_date = row['date']
             team_a = row.get('playerteamName', '')
             team_b = row.get('opponentteamName', '')
-            
-            if not team_a or not team_b or pd.isna(game_date):
-                h2h_team_score.append(0)
-                h2h_opp_score.append(0)
+
+            if pd.isna(team_a) or pd.isna(team_b) or not team_a or not team_b or pd.isna(game_date):
+                h2h_list.append({col: 0.0 for col in h2h_columns})
                 continue
-            
-            # Find last 2 games between these teams before this date
-            h2h_games = full_dataset[
-                ((full_dataset['playerteamName'] == team_a) & (full_dataset['opponentteamName'] == team_b) |
-                 (full_dataset['playerteamName'] == team_b) & (full_dataset['opponentteamName'] == team_a)) &
-                (full_dataset['gameDate'] < game_date)
-            ].sort_values('gameDate', ascending=False).head(2)
-            
-            if len(h2h_games) > 0:
-                # Team A's average score in these games
-                team_a_scores = []
-                team_b_scores = []
-                for _, g in h2h_games.iterrows():
-                    if g['playerteamName'] == team_a:
-                        team_a_scores.append(g['points'])
-                        team_b_scores.append(g['opponentteamName'] and g['points'])  # Approximate opponent score
-                    else:
-                        team_a_scores.append(g['opponentteamName'] and g['points'])
-                        team_b_scores.append(g['points'])
-                
-                h2h_team_score.append(np.mean(team_a_scores) if team_a_scores else 0)
-                h2h_opp_score.append(np.mean(team_b_scores) if team_b_scores else 0)
-            else:
-                h2h_team_score.append(0)
-                h2h_opp_score.append(0)
-        
-        df['h2h_team_score'] = h2h_team_score
-        df['h2h_opp_score'] = h2h_opp_score
+
+            key = tuple(sorted((team_a, team_b)))
+            if key not in pair_cache:
+                pair_cache[key] = full_dataset[
+                    ((full_dataset['playerteamName'] == team_a) & (full_dataset['opponentteamName'] == team_b)) |
+                    ((full_dataset['playerteamName'] == team_b) & (full_dataset['opponentteamName'] == team_a))
+                ]
+            pair_ds = pair_cache[key]
+
+            feats = compute_h2h_raw_stats(team_a, team_b, game_date, pair_ds, n_games=5, prefix='h2h')
+            feats.update(compute_h2h_raw_stats(team_b, team_a, game_date, pair_ds, n_games=5, prefix='opp_h2h'))
+            h2h_list.append(feats)
+
+        h2h_df = pd.DataFrame(h2h_list, index=df.index)
+        df = pd.concat([df, h2h_df], axis=1)
     else:
-        df['h2h_team_score'] = 0
-        df['h2h_opp_score'] = 0
+        # Zero-pad the SAME columns so the schema is stable with/without full_dataset
+        for col in h2h_columns:
+            df[col] = 0.0
     
-    # SYMMETRIC TOP-8 CONTEXT: Compute top-8 teammate and opponent features
+    # SYMMETRIC TOP-N CONTEXT: Compute top-N teammate and opponent features
     # This function is called twice: once for teammates, once for opponents
-    # DISABLED by default (too many features for typical sample sizes)
-    ENABLE_TOP8_FEATURES = False
-    
-    if ENABLE_TOP8_FEATURES and 'playerteamName' in df.columns and 'opponentteamName' in df.columns and full_dataset is not None:
+    # Disabled by default (enable_topn=False preserves batch_train behavior)
+    if enable_topn and 'playerteamName' in df.columns and 'opponentteamName' in df.columns and full_dataset is not None:
+        # Build the zero/template dict ONCE before the loop to avoid the
+        # IndexError on the first missing-team row (teammate_stats[0] is empty).
+        # Both the teammate AND opponent lists must receive an entry for every
+        # row, same class of bug as the opp_context_list crash fixed earlier.
+        zero_template = compute_topn_context('', pd.Timestamp.now(), pd.DataFrame(), top_n=top_n)
+        teammate_zero = {f'teammate_{k.split(f"top{top_n}_")[1]}': 0 for k in zero_template}
+        opponent_zero = {f'opponent_{k.split(f"top{top_n}_")[1]}': 0 for k in zero_template}
+
         teammate_stats = []
         opponent_stats = []
-        
+
         for idx, row in df.iterrows():
             game_date = row['date']
             team_name = row.get('playerteamName', '')
             opp_team = row.get('opponentteamName', '')
             player_id = row.get('personId', None)
-            
+
             if not team_name or not opp_team or pd.isna(game_date):
-                # Pad with zeros
-                teammate_stats.append({k: 0 for k in teammate_stats[0].keys()} if teammate_stats else {})
-                opponent_stats.append({k: 0 for k in opponent_stats[0].keys()} if opponent_stats else {})
+                # Pad with zeros — use pre-built template copies
+                teammate_stats.append(dict(teammate_zero))
+                opponent_stats.append(dict(opponent_zero))
                 continue
-            
-            # Compute top-8 teammates (excluding the target player)
-            teammate_ctx = compute_top8_context(
+
+            # Compute top-N teammates (excluding the target player)
+            teammate_ctx = compute_topn_context(
                 team_name=team_name,
                 game_date=game_date,
                 full_dataset=full_dataset,
@@ -1221,11 +1361,12 @@ def engineer_features(
                 top_n=top_n,
                 injury_filter=injury_filter,
                 player_positions=player_positions,
-                player_demographics=player_demographics
+                player_demographics=player_demographics,
+                team_index=team_index
             )
-            
-            # Compute top-8 opponents
-            opponent_ctx = compute_top8_context(
+
+            # Compute top-N opponents
+            opponent_ctx = compute_topn_context(
                 team_name=opp_team,
                 game_date=game_date,
                 full_dataset=full_dataset,
@@ -1234,41 +1375,41 @@ def engineer_features(
                 top_n=top_n,
                 injury_filter=injury_filter,
                 player_positions=player_positions,
-                player_demographics=player_demographics
+                player_demographics=player_demographics,
+                team_index=team_index
             )
-            
+
             # Add with prefixes
             teammate_stats.append({f'teammate_{k.split(f"top{top_n}_")[1]}': v for k, v in teammate_ctx.items()})
             opponent_stats.append({f'opponent_{k.split(f"top{top_n}_")[1]}': v for k, v in opponent_ctx.items()})
-        
+
         teammate_df = pd.DataFrame(teammate_stats, index=df.index)
         opponent_df = pd.DataFrame(opponent_stats, index=df.index)
         df = pd.concat([df, teammate_df, opponent_df], axis=1)
     else:
         # Pad with zeros if disabled or no full_dataset
         # Generate the full feature template for padding
-        sample_ctx = compute_top8_context('', pd.Timestamp.now(), pd.DataFrame(), top_n=top_n)
-        for k, v in sample_ctx.items():
+        sample_ctx = compute_topn_context('', pd.Timestamp.now(), pd.DataFrame(), top_n=top_n)
+        for k in sample_ctx:
             df[f'teammate_{k.split(f"top{top_n}_")[1]}'] = 0
             df[f'opponent_{k.split(f"top{top_n}_")[1]}'] = 0
-    
+
     return df
 
 
-def get_feature_columns(df: pd.DataFrame) -> list:
-    """
-    Get list of feature columns (excluding targets and metadata).
-    
-    Args:
-        df: DataFrame with engineered features
-    
-    Returns:
-        List of feature column names
+def _legacy_feature_columns(df: pd.DataFrame) -> list:
+    """REFERENCE ONLY — pre-P1 exclusion-list feature selection.
+
+    Kept so ``test_feature_registry.py`` can prove ``BaseFeatureSet.for_rf()``
+    is behavior-identical (same columns, same order) to the legacy implementation
+    that ``get_feature_columns`` used before the feature-architecture P1 wiring.
+    Production paths use ``get_feature_columns`` -> ``BaseFeatureSet.for_rf()``.
+    Do not call this directly.
     """
     # Exclude targets, metadata, and actual game stats (we only use rolling averages as inputs)
     exclude_cols = (
-        TARGETS + 
-        ['date', 'gameDate', 'comment', 'gameId', 'personId', 
+        TARGETS +
+        ['date', 'gameDate', 'comment', 'gameId', 'personId',
          'firstName', 'lastName', 'playerteamCity', 'playerteamName',
          'opponentteamCity', 'opponentteamName', 'gameType', 'gameLabel',
          'gameSubLabel', 'seriesGameNumber', 'playerteamId', 'opponentteamId',
@@ -1279,10 +1420,30 @@ def get_feature_columns(df: pd.DataFrame) -> list:
          # Exclude actual game stats (these are targets, not inputs)
          'MP', 'STL', 'BLK', 'TOV', 'FGM', 'FGA', '3PM', '3PA', 'FTM', 'FTA', 'OREB', 'DREB', 'AST', 'PF',
          # Exclude raw stat columns that we don't use
-         'points', 'reboundsTotal', 'assists', 'steals', 'blocks', 'turnovers',
-         'fieldGoalsPercentage', 'threePointersPercentage', 'freeThrowsPercentage']
+         'numMinutes', 'points', 'reboundsTotal', 'assists', 'steals', 'blocks', 'turnovers',
+         'fieldGoalsPercentage', 'threePointersPercentage', 'freeThrowsPercentage',
+         # Tokenized categorical codes (int8 metadata, not model features; the
+         # dtype filter below would silently drop them anyway)
+         'opponent_team', 'position']
     )
-    
-    feature_cols = [c for c in df.columns if c not in exclude_cols and df[c].dtype in [np.float64, np.int64, int, float]]
-    
-    return feature_cols
+
+    return [c for c in df.columns
+            if c not in exclude_cols and df[c].dtype in [np.float64, np.int64, int, float]]
+
+
+def get_feature_columns(df: pd.DataFrame) -> list:
+    """
+    Get list of feature columns (excluding targets and metadata).
+
+    Delegates to the typed feature base (P1 of docs/feature_architecture.md):
+    ``BaseFeatureSet(df).for_rf()`` is the tree-safe projection. Behavior is
+    preserved — ``test_feature_registry.py`` enforces equivalence with the legacy
+    exclusion-list implementation (``_legacy_feature_columns``).
+
+    Args:
+        df: DataFrame with engineered features
+
+    Returns:
+        List of feature column names
+    """
+    return BaseFeatureSet(df).for_rf()
