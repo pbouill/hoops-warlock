@@ -13,7 +13,7 @@ Features:
 - Tokenized opponent team and position
 - Team aggregates (teammate and opponent context)
 - Player recent stats (rolling averages)
-- Per-player context (top 8 teammates/opponents with full stats)
+- Per-player context (top-n teammates/opponents with full stats)
 """
 
 import pandas as pd
@@ -273,6 +273,9 @@ def _build_team_index(full_dataset: pd.DataFrame) -> dict[str, pd.DataFrame]:
         'playerteamName', 'opponentteamName', 'gameDate', 'points', 'reboundsTotal',
         'assists', 'steals', 'blocks', 'turnovers', 'fieldGoalsPercentage',
         'freeThrowsPercentage', 'threePointersPercentage', 'win',
+        # Superset for compute_topn_context (shared index, memory-lean slim copy):
+        'personId', 'numMinutes', 'foulsPersonal', 'reboundsOffensive',
+        'reboundsDefensive', 'plusMinusPoints', 'startingPosition',
     ]
     slim_cols = [c for c in ctx_cols if c in full_dataset.columns]
     slim = full_dataset[slim_cols]
@@ -460,7 +463,7 @@ def compute_team_context(
     }
 
 
-def compute_top8_context(
+def compute_topn_context(
     team_name: str,
     game_date: pd.Timestamp,
     full_dataset: pd.DataFrame,
@@ -469,21 +472,21 @@ def compute_top8_context(
     top_n: int = 8,
     injury_filter: bool = False,
     player_positions: Optional[dict] = None,
-    player_demographics: Optional[dict] = None
+    player_demographics: Optional[dict] = None,
+    team_index: "dict | None" = None,
 ) -> Dict[str, float]:
     """
     Compute top-N teammate/opponent feature vector for a given team.
-    
+
     This function is called TWICE per game: once for teammates, once for opponents.
     Returns a feature vector for each of the top N players.
-    
+
     Features per player:
-    - Player ID (tokenized): 1 dim
-    - Position one-hot: 6 dims (PG, SG, SF, PF, C, NONE)
+    - Position one-hot: 5 dims (PG, SG, SF, PF, C)
     - Basic stats from last N games: MP, PTS, AST, BLK, STL, TOV, PF, OREB, DREB, PLUS_MINUS: 10 dims
-    
-    Total: 17 dims × N players per context (teammates or opponents)
-    
+
+    Total: 15 dims × N players per context (teammates or opponents)
+
     Args:
         team_name: Team name
         game_date: Current game date
@@ -494,37 +497,47 @@ def compute_top8_context(
         injury_filter: Whether to filter out injured players (default: False)
         player_positions: Dict mapping personId to position token (for fallback)
         player_demographics: Dict mapping personId to {'age': float, 'experience': float} (unused, kept for compatibility)
-    
+        team_index: Pre-built team index from _build_team_index (optional, for performance)
+
     Returns:
         Dict with features: top{N}_{i}_{stat} for i in 0-(N-1), stat in all feature dims
     """
     if player_positions is None:
         player_positions = {}
-    
-    # Position one-hot encoding
-    position_onehot = ['PG', 'SG', 'SF', 'PF', 'C', 'NONE']
-    
+
+    # Position one-hot encoding (NONE removed — raw id dropped, position one-hot kept)
+    position_onehot = ['PG', 'SG', 'SF', 'PF', 'C']
+
     # Basic stats (including plus/minus)
     basic_stats = ['mp', 'pts', 'ast', 'blk', 'stl', 'tov', 'pf', 'oreb', 'dreb', 'plus_minus']
-    
-    # Build feature template
+
+    # Build feature template (no raw id — noise for per-player models)
     feature_template = {}
     for i in range(top_n):
-        feature_template[f'top{top_n}_{i}_id'] = 0
         for pos in position_onehot:
             feature_template[f'top{top_n}_{i}_pos_{pos.lower()}'] = 0
         for stat in basic_stats:
             feature_template[f'top{top_n}_{i}_{stat}'] = 0
-    
+
     if not team_name or pd.isna(game_date):
         return feature_template
-    
-    # Get last N team games before this date
-    team_games = full_dataset[
-        (full_dataset['playerteamName'] == team_name) &
-        (full_dataset['gameDate'] < game_date)
-    ]
-    
+
+    # Get last N team games before this date.
+    # With a pre-built team_index this is a cheap slice of ~one team's rows instead
+    # of a full scan of full_dataset; the filters below are unchanged, so results are
+    # identical -- only faster. Falls back to a single scan when no index passed.
+    if team_index is not None and team_name in team_index:
+        team_games = team_index[team_name]
+        team_games = team_games[
+            (team_games['playerteamName'] == team_name) &
+            (team_games['gameDate'] < game_date)
+        ]
+    else:
+        team_games = full_dataset[
+            (full_dataset['playerteamName'] == team_name) &
+            (full_dataset['gameDate'] < game_date)
+        ]
+
     if exclude_player_id is not None:
         team_games = team_games[team_games['personId'] != exclude_player_id]
     
@@ -590,7 +603,7 @@ def compute_top8_context(
         pos_label = pos_map.get(pos_token, 'NONE')
         
         player_features.append({
-            'id': pid,
+            '_pid': pid,  # tie-breaker for deterministic sort; NOT emitted
             'pos_label': pos_label,
             'mp': avg_mp,
             'pts': avg_pts,
@@ -603,18 +616,20 @@ def compute_top8_context(
             'dreb': avg_dreb,
             'plus_minus': avg_plus_minus
         })
-    
+
     # Sort by minutes and take top N
-    player_features.sort(key=lambda x: x['mp'], reverse=True)
+    # Sort by minutes descending, with personId as deterministic tie-breaker
+    # (without it, equal-mp players order depends on row iteration order, which
+    # differs between the team_index path and the direct-scan fallback)
+    player_features.sort(key=lambda x: (-x['mp'], x['_pid']))
     top_players = player_features[:top_n]
-    
-    # Build feature dict
+
+    # Build feature dict (no raw id — noise for per-player models without embeddings)
     result = feature_template.copy()
     for i in range(top_n):
         if i < len(top_players):
             p = top_players[i]
-            result[f'top{top_n}_{i}_id'] = p['id']
-            
+
             # Position one-hot
             for pos in position_onehot:
                 result[f'top{top_n}_{i}_pos_{pos.lower()}'] = 1.0 if p['pos_label'] == pos else 0.0
@@ -1024,7 +1039,8 @@ def engineer_features(
     opponent_window: int = 4,
     injury_filter: bool = False,
     team_coords: Optional[dict] = None,
-    top_n: int = 8
+    top_n: int = 8,
+    enable_topn: bool = False,
 ) -> pd.DataFrame:
     """
     Engineer features for training.
@@ -1133,10 +1149,10 @@ def engineer_features(
     if team_coords is None:
         team_coords = _get_team_coords()
     
-    # Load player positions for top-8 context
+    # Load player positions for top-n context
     player_positions = _get_player_positions()
     
-    # Load player demographics for top-8 context
+    # Load player demographics for top-n context
     try:
         from .player_demographics import load_player_demographics
         player_demographics = load_player_demographics()
@@ -1306,29 +1322,35 @@ def engineer_features(
         for col in h2h_columns:
             df[col] = 0.0
     
-    # SYMMETRIC TOP-8 CONTEXT: Compute top-8 teammate and opponent features
+    # SYMMETRIC TOP-N CONTEXT: Compute top-N teammate and opponent features
     # This function is called twice: once for teammates, once for opponents
-    # DISABLED by default (too many features for typical sample sizes)
-    ENABLE_TOP8_FEATURES = False
-    
-    if ENABLE_TOP8_FEATURES and 'playerteamName' in df.columns and 'opponentteamName' in df.columns and full_dataset is not None:
+    # Disabled by default (enable_topn=False preserves batch_train behavior)
+    if enable_topn and 'playerteamName' in df.columns and 'opponentteamName' in df.columns and full_dataset is not None:
+        # Build the zero/template dict ONCE before the loop to avoid the
+        # IndexError on the first missing-team row (teammate_stats[0] is empty).
+        # Both the teammate AND opponent lists must receive an entry for every
+        # row, same class of bug as the opp_context_list crash fixed earlier.
+        zero_template = compute_topn_context('', pd.Timestamp.now(), pd.DataFrame(), top_n=top_n)
+        teammate_zero = {f'teammate_{k.split(f"top{top_n}_")[1]}': 0 for k in zero_template}
+        opponent_zero = {f'opponent_{k.split(f"top{top_n}_")[1]}': 0 for k in zero_template}
+
         teammate_stats = []
         opponent_stats = []
-        
+
         for idx, row in df.iterrows():
             game_date = row['date']
             team_name = row.get('playerteamName', '')
             opp_team = row.get('opponentteamName', '')
             player_id = row.get('personId', None)
-            
+
             if not team_name or not opp_team or pd.isna(game_date):
-                # Pad with zeros
-                teammate_stats.append({k: 0 for k in teammate_stats[0].keys()} if teammate_stats else {})
-                opponent_stats.append({k: 0 for k in opponent_stats[0].keys()} if opponent_stats else {})
+                # Pad with zeros — use pre-built template copies
+                teammate_stats.append(dict(teammate_zero))
+                opponent_stats.append(dict(opponent_zero))
                 continue
-            
-            # Compute top-8 teammates (excluding the target player)
-            teammate_ctx = compute_top8_context(
+
+            # Compute top-N teammates (excluding the target player)
+            teammate_ctx = compute_topn_context(
                 team_name=team_name,
                 game_date=game_date,
                 full_dataset=full_dataset,
@@ -1337,11 +1359,12 @@ def engineer_features(
                 top_n=top_n,
                 injury_filter=injury_filter,
                 player_positions=player_positions,
-                player_demographics=player_demographics
+                player_demographics=player_demographics,
+                team_index=team_index
             )
-            
-            # Compute top-8 opponents
-            opponent_ctx = compute_top8_context(
+
+            # Compute top-N opponents
+            opponent_ctx = compute_topn_context(
                 team_name=opp_team,
                 game_date=game_date,
                 full_dataset=full_dataset,
@@ -1350,24 +1373,25 @@ def engineer_features(
                 top_n=top_n,
                 injury_filter=injury_filter,
                 player_positions=player_positions,
-                player_demographics=player_demographics
+                player_demographics=player_demographics,
+                team_index=team_index
             )
-            
+
             # Add with prefixes
             teammate_stats.append({f'teammate_{k.split(f"top{top_n}_")[1]}': v for k, v in teammate_ctx.items()})
             opponent_stats.append({f'opponent_{k.split(f"top{top_n}_")[1]}': v for k, v in opponent_ctx.items()})
-        
+
         teammate_df = pd.DataFrame(teammate_stats, index=df.index)
         opponent_df = pd.DataFrame(opponent_stats, index=df.index)
         df = pd.concat([df, teammate_df, opponent_df], axis=1)
     else:
         # Pad with zeros if disabled or no full_dataset
         # Generate the full feature template for padding
-        sample_ctx = compute_top8_context('', pd.Timestamp.now(), pd.DataFrame(), top_n=top_n)
+        sample_ctx = compute_topn_context('', pd.Timestamp.now(), pd.DataFrame(), top_n=top_n)
         for k, v in sample_ctx.items():
             df[f'teammate_{k.split(f"top{top_n}_")[1]}'] = 0
             df[f'opponent_{k.split(f"top{top_n}_")[1]}'] = 0
-    
+
     return df
 
 

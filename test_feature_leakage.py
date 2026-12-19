@@ -50,12 +50,16 @@ def _no_db(monkeypatch):
 
 
 def _make_synthetic_frame() -> pd.DataFrame:
-    """Two players on opposing teams; 40 unique game dates each spanning two
+    """Multiple players on opposing teams; 40 unique game dates each spanning two
     NBA seasons (Oct 2022-Jun 2023 and Oct 2023-Jun 2024), with a few DNP
-    (0-minute) games sprinkled in."""
+    (0-minute) games sprinkled in. 10 players per team so top-n context
+    produces non-zero values (need >= top_n+1 players after excluding target)."""
     rows = []
-    for pid, team, opp in [(101, 'Test Home', 'Test Away'),
-                           (202, 'Test Away', 'Test Home')]:
+    # 10 players on Test Home (pid 101-110), 10 on Test Away (pid 201-210)
+    players = ([(pid, 'Test Home', 'Test Away') for pid in range(101, 111)] +
+               [(pid, 'Test Away', 'Test Home') for pid in range(201, 211)])
+    positions = ['PG', 'SG', 'SF', 'PF', 'C']
+    for pid, team, opp in players:
         dates = (list(pd.date_range('2022-10-15', periods=20, freq='9D')) +
                  list(pd.date_range('2023-10-15', periods=20, freq='9D')))
         rng = np.random.default_rng(pid)
@@ -89,28 +93,40 @@ def _make_synthetic_frame() -> pd.DataFrame:
                 'opponentteamName': opp,
                 'home': float(i % 2),
                 'win': float(rng.integers(0, 2)),
-                'startingPosition': 'PG' if pid == 101 else 'C',
+                'startingPosition': positions[pid % 5],
                 'gameId': f'{pid}-{i}',
                 'comment': f'{team} at {opp} game {i}',
             })
     return pd.DataFrame(rows)
 
 
-def _engineer(player_df: pd.DataFrame, full_dataset: pd.DataFrame) -> pd.DataFrame:
-    return engineer_features(player_df.copy(), full_dataset=full_dataset)
+def _engineer(player_df: pd.DataFrame, full_dataset: pd.DataFrame,
+              enable_topn: bool = False) -> pd.DataFrame:
+    return engineer_features(player_df.copy(), full_dataset=full_dataset,
+                             enable_topn=enable_topn)
 
 
 def test_truncation_equivalence_future_blindness():
     """Features for rows before the cutoff must be identical whether computed
-    on the full frame or on a frame truncated to gameDate < CUTOFF."""
+    on the full frame or on a frame truncated to gameDate < CUTOFF.
+    Runs with enable_topn=True to verify top-n context is also backward-looking."""
     full = _make_synthetic_frame()
     truncated = full[full['gameDate'] < CUTOFF].copy()
 
     player_full = full[full['personId'] == 101].copy()
     player_trunc = truncated[truncated['personId'] == 101].copy()
 
-    eng_full = _engineer(player_full, full)
-    eng_trunc = _engineer(player_trunc, truncated)
+    eng_full = _engineer(player_full, full, enable_topn=True)
+    eng_trunc = _engineer(player_trunc, truncated, enable_topn=True)
+
+    # Non-vacuous: assert top-n columns are non-zero (enough players in frame)
+    # Top-n columns are prefixed teammate_ / opponent_ (unique to this block)
+    topn_cols = [c for c in eng_full.columns if c.startswith(('teammate_', 'opponent_'))]
+    assert topn_cols, "no top-n columns found"
+    nonzero_topn = eng_full[topn_cols].apply(pd.to_numeric, errors='coerce').fillna(0)
+    assert (nonzero_topn != 0).any().any(), (
+        "top-n columns are all zero — synthetic frame lacks enough players"
+    )
 
     # Same rows, same order (truncation only drops later rows)
     assert len(eng_trunc) == len(eng_full[eng_full['gameDate'] < CUTOFF])
@@ -136,7 +152,8 @@ def test_truncation_equivalence_future_blindness():
 
 def test_same_row_perturbation_blindness():
     """Scrambling ONLY a middle row's raw stats must not change that row's
-    features; at least one later row's features must change (non-vacuous)."""
+    features; at least one later row's features must change (non-vacuous).
+    Runs with enable_topn=True to verify top-n context is also backward-looking."""
     full = _make_synthetic_frame()
     player = full[full['personId'] == 101].copy().reset_index(drop=True)
 
@@ -149,8 +166,8 @@ def test_same_row_perturbation_blindness():
     for col in stat_cols:
         scrambled.loc[target_idx, col] = 999.0  # clearly different values
 
-    eng_full = _engineer(player, full)
-    eng_scr = _engineer(player, scrambled)
+    eng_full = _engineer(player, full, enable_topn=True)
+    eng_scr = _engineer(player, scrambled, enable_topn=True)
 
     feat_cols = get_feature_columns(eng_full)
     assert feat_cols

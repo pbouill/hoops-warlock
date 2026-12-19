@@ -161,7 +161,7 @@ def load_player_data(player_slug: str) -> pd.DataFrame:
     # single-player/remote-dispatch path too. NOTE: this makes engineer_features
     # O(n_player_games x len(games_df)) for the context loops — significantly
     # slower than the previous no-full_dataset path for large frames.
-    player_games = engineer_features(player_games, full_dataset=games_df)
+    player_games = engineer_features(player_games, full_dataset=games_df, enable_topn=True)
     
     logger.info(f"Loaded {len(player_games)} games for {player_slug}")
     return player_games
