@@ -39,8 +39,8 @@ def _age_experience_at(birth_date_str, draft_year, kaggle_start_date_str, refere
         try:
             birth_date = pd.to_datetime(birth_date_str)
             age = max(0.0, float((reference_date - birth_date).days / 365.25))
-        except Exception as e:  # noqa: BLE001
-            logger.warning(f"Error calculating age from {birth_date_str!r}: {e}")
+        except Exception:  # noqa: BLE001
+            logger.warning("Error calculating age from birth_date")
 
     if draft_year and draft_year > 0:
         try:
