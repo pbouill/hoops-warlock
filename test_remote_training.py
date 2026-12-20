@@ -93,6 +93,8 @@ def _games_df(n: int = 25):
             "date": pd.date_range("2024-01-01", periods=n, freq="D"),
             # 4 distinct teams; one row deliberately missing an opponent.
             "opponentteamName": [None if i == 5 else f"Team {i % 4}" for i in range(n)],
+            # day_of_week 0-6 -> a LOW_CARD_CAT embedding channel.
+            "day_of_week": [i % 7 for i in range(n)],
         }
     )
     for col in [
@@ -107,21 +109,36 @@ def _games_df(n: int = 25):
 
 
 def test_sequence_arrays_categorical_channels():
-    """sequence_arrays_from_games emits aligned integer categorical channels."""
+    """sequence_arrays_from_games projects the base into dense + embedding channels.
+
+    for_torch() routes CONTINUOUS/BINARY to numeric channels and every categorical
+    (LOW_CARD_CAT / HIGH_CARD_ID) to an embedding channel mapped through the base
+    vocab (id 0 = unknown). Raw current-game stats are leakage-excluded, so the
+    synthetic frame's dense width is the engineered context columns, not the box score.
+    """
     arrays = rt.sequence_arrays_from_games(_games_df())
 
     count = 25 - rt.SEQUENCE_LENGTH
-    assert arrays["sequences"].shape == (count, rt.SEQUENCE_LENGTH, 13)
+    n_numeric = len(arrays["numeric_cols"])
+    n_cat = len(arrays["embedding_cols"])
+    assert arrays["sequences"].shape == (count, rt.SEQUENCE_LENGTH, n_numeric)
     cats = arrays["cat_sequences"]
-    assert cats.shape == (count, rt.SEQUENCE_LENGTH, 2)
+    assert cats.shape == (count, rt.SEQUENCE_LENGTH, n_cat)
     assert cats.dtype == np.int64
 
-    team_ids, dow_ids = cats[..., 0], cats[..., 1]
-    # 4 named teams get ids 1..4; the missing opponent maps to reserved id 0.
-    assert arrays["team_vocab"] == 5
+    # Embedding channels are exactly the categoricals; one vocab size each.
+    assert set(arrays["embedding_cols"]) == {"opponentteamName", "day_of_week"}
+    assert len(arrays["cat_vocabs"]) == n_cat
+    assert all(v > 0 for v in arrays["cat_vocabs"])
+
+    # opponentteamName: 4 named teams -> ids 1..4; the missing row -> reserved 0.
+    opp_idx = arrays["embedding_cols"].index("opponentteamName")
+    team_ids = cats[..., opp_idx]
+    assert arrays["cat_vocabs"][opp_idx] == 5
     assert team_ids.min() == 0 and team_ids.max() == 4
-    assert arrays["dow_vocab"] == 7
-    assert dow_ids.min() >= 0 and dow_ids.max() <= 6
+
+    # No prediction target may leak into the dense channels.
+    assert not (set(arrays["numeric_cols"]) & set(rt.TARGETS))
 
 
 def _torch_payload_with_cats(kind: str) -> dict:
@@ -136,21 +153,24 @@ def _torch_payload_with_cats(kind: str) -> dict:
 
 
 def test_train_job_transformer_with_categoricals():
-    """Transformer trains end-to-end with opponent_team / day_of_week channels."""
+    """Transformer trains end-to-end with the categorical embedding channels."""
     result = rt.train_job(_torch_payload_with_cats("transformer"))
 
     assert result["model_type"] == "transformer"
     assert isinstance(result["artifact"], bytes) and len(result["artifact"]) > 0
     assert set(result["metrics"].keys()) == set(rt.TARGETS)
 
-    # The artifact must carry the embedding tables, sized by the vocab.
+    # The artifact must carry one embedding table per categorical channel, sized
+    # by cat_vocabs (observed values + 1 for the reserved unknown id).
     import io
 
     import torch
 
+    arrays = rt.sequence_arrays_from_games(_games_df())
     state = torch.load(io.BytesIO(result["artifact"]), weights_only=True)
-    assert state["team_embedding.weight"].shape[0] == 5
-    assert state["dow_embedding.weight"].shape[0] == 7
+    assert len(arrays["cat_vocabs"]) == len(arrays["embedding_cols"])
+    for i, vocab_size in enumerate(arrays["cat_vocabs"]):
+        assert state[f"cat_embeddings.{i}.weight"].shape[0] == vocab_size
 
 
 def test_train_job_lstm_with_categoricals():
@@ -158,6 +178,95 @@ def test_train_job_lstm_with_categoricals():
     result = rt.train_job(_torch_payload_with_cats("lstm"))
 
     assert result["model_type"] == "lstm"
+    assert isinstance(result["artifact"], bytes) and len(result["artifact"]) > 0
+    assert set(result["metrics"].keys()) == set(rt.TARGETS)
+
+
+def _cohort_frames(n_per_player: int = 25):
+    """Three synthetic players (identical frames; player_id tells them apart)."""
+    return [
+        ("player_a", _games_df(n_per_player)),
+        ("player_b", _games_df(n_per_player)),
+        ("player_c", _games_df(n_per_player)),
+    ]
+
+
+# player_c deliberately has NO demographics -> exercises the unknown (id 0) path.
+_COHORT_DEMOGRAPHICS = {
+    "player_a": {"position": "Guard", "birth_date": "1990-01-01",
+                 "draft_year": 2012, "kaggle_data_start_date": "2012-10-01"},
+    "player_b": {"position": "Center", "birth_date": "1985-05-05",
+                 "draft_year": 2007, "kaggle_data_start_date": "2007-10-01"},
+    "player_c": {"position": None, "birth_date": None,
+                 "draft_year": None, "kaggle_data_start_date": None},
+}
+
+
+def test_generalized_arrays_from_cohort_pools_players():
+    """Cross-player pooling: windows concatenate; 4 context channels ride along."""
+    payload = rt.generalized_arrays_from_cohort(_cohort_frames(25), _COHORT_DEMOGRAPHICS)
+
+    per_player = 25 - rt.SEQUENCE_LENGTH  # 15 windows each
+    n = 3 * per_player
+    assert payload["sequences"].shape == (n, rt.SEQUENCE_LENGTH, len(payload["numeric_cols"]))
+    assert payload["targets"].shape == (n, len(rt.TARGETS))
+
+    # cat channels = base embedding_cols + 4 context (player_id, position, age, exp)
+    n_base = len(payload["embedding_cols"])
+    assert payload["cat_sequences"].shape == (n, rt.SEQUENCE_LENGTH, n_base + 4)
+    assert payload["cat_sequences"].dtype == np.int64
+    assert len(payload["cat_vocabs"]) == n_base + 4
+    assert payload["context_cols"] == ["player_id", "position", "age_bucket", "exp_bucket"]
+
+
+def test_generalized_context_channels():
+    """player_id is constant per player block; context broadcasts across timesteps."""
+    payload = rt.generalized_arrays_from_cohort(_cohort_frames(25), _COHORT_DEMOGRAPHICS)
+    ctx = payload["cat_sequences"][..., -4:]  # (N, seq_len, 4)
+    per_player = 25 - rt.SEQUENCE_LENGTH
+
+    pid = ctx[..., 0]
+    assert (pid[:per_player] == 1).all()               # player_a -> 1
+    assert (pid[per_player:2 * per_player] == 2).all()  # player_b -> 2
+    assert (pid[2 * per_player:] == 3).all()            # player_c -> 3
+
+    # Context is per-WINDOW: identical across all 10 timesteps.
+    assert (ctx[:, 0, :] == ctx[:, -1, :]).all()
+
+    # player vocab = 3 cohort + unknown; position vocab = {Center, Guard} + unknown
+    # (player_c's None position is excluded from the vocab -> id 0).
+    assert payload["cat_vocabs"][-4] == 4
+    assert payload["cat_vocabs"][-3] == 3
+
+    # player_c has no demographics -> age/exp buckets fall to unknown (0).
+    assert (ctx[2 * per_player:, :, 2] == 0).all()  # age_bucket channel
+    assert (ctx[2 * per_player:, :, 3] == 0).all()  # exp_bucket channel
+
+
+def test_generalized_global_vocab_not_per_player():
+    """Pooled categorical ids come from ONE cohort vocab, not colliding per-player ones."""
+    def _frame(teams, n=20):
+        df = _games_df(n)
+        df["opponentteamName"] = [teams[i % len(teams)] for i in range(n)]
+        return df
+
+    payload = rt.generalized_arrays_from_cohort(
+        [("pa", _frame(["A0", "A1"])), ("pb", _frame(["B0", "B1"]))], {},
+    )
+    opp_idx = payload["embedding_cols"].index("opponentteamName")
+    # Disjoint team sets {A0,A1} + {B0,B1} -> one 4-team cohort vocab (+unknown = 5).
+    # Per-player vocabs would each be 2+unknown=3 and collide; pooling needs the 5.
+    assert payload["cat_vocabs"][opp_idx] == 5
+
+
+def test_generalized_payload_trains_with_existing_model():
+    """The pooled payload trains through the UNCHANGED train_job path (transformer)."""
+    payload = rt.generalized_arrays_from_cohort(
+        _cohort_frames(25), _COHORT_DEMOGRAPHICS,
+        model_type="transformer", epochs=1, batch_size=8,
+    )
+    result = rt.train_job(payload)
+    assert result["model_type"] == "transformer"
     assert isinstance(result["artifact"], bytes) and len(result["artifact"]) > 0
     assert set(result["metrics"].keys()) == set(rt.TARGETS)
 

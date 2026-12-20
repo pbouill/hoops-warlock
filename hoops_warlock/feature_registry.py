@@ -51,6 +51,14 @@ _RF_KEEP_TYPES = frozenset({
     FeatureType.LOW_CARD_CAT,
 })
 
+# Neural (torch) projection routing: dense numeric channels vs embedding channels.
+# Unlike RF — which keeps LOW_CARD_CAT as a numeric column and lets trees split on
+# it directly — neural models embed EVERY categorical, including low-card ones like
+# day_of_week (an ordinal 0-6 integer is a poor encoding for a cyclic category).
+# So LOW_CARD_CAT moves from numeric to embedding in the torch view only.
+_TORCH_NUMERIC_TYPES = frozenset({FeatureType.CONTINUOUS, FeatureType.BINARY})
+_TORCH_EMBED_TYPES = frozenset({FeatureType.LOW_CARD_CAT, FeatureType.HIGH_CARD_ID})
+
 # Dtype filter mirroring the legacy get_feature_columns() exactly: only
 # float64 / int64 columns are eligible. (int32/int8/bool/str/datetime are not.)
 # Kept verbatim so for_rf() is byte-for-byte equivalent to the legacy filter.
@@ -217,12 +225,43 @@ class BaseFeatureSet:
             and df[c].dtype in _RF_DTYPE_OK
         ]
 
-    def for_torch(self):
-        """Neural view (P3). Replaces hardcoded seq_cols + CAT_CHANNELS.
+    def for_torch(self) -> tuple[list[str], list[str]]:
+        """Neural view (P3): type-driven split of the base into dense numeric
+        channels and categorical embedding channels. Replaces the hardcoded
+        ``seq_cols`` + categorical channels in ``remote_training``.
 
-        Not implemented in P1 — see docs/feature_architecture.md "Phased plan".
+        Returns a plain tuple ``(numeric_cols, embedding_cols)`` — two ordered
+        lists of column names in ``df`` column order. A tuple keeps the contract
+        positional and dependency-free; ``sequence_arrays_from_games`` consumes
+        it directly (``numeric_cols`` -> dense input, ``embedding_cols`` -> one
+        embedded token channel each, in order).
+
+        Routing (the base is the source of truth — NO curation):
+          - CONTINUOUS / BINARY, not leakage-excluded, numeric dtype ->
+            ``numeric_cols`` (dense input channels).
+          - LOW_CARD_CAT / HIGH_CARD_ID, not leakage-excluded ->
+            ``embedding_cols``. Neural models embed EVERY categorical — including
+            low-card ones like ``day_of_week`` — rather than feeding an ordinal
+            integer; the base owns the sorted-unique vocab maps in :attr:`vocabs`
+            (id 0 reserved for unknown/missing). This differs from :meth:`for_rf`,
+            which keeps LOW_CARD_CAT numeric (trees split on it directly), so
+            ``numeric_cols`` equals ``for_rf()`` minus the LOW_CARD_CAT columns.
+          - CONSTANT_PER_PLAYER / RAW_IDENTIFIER -> dropped.
+          - The same :data:`_RF_EXCLUDED` leakage/target exclusions apply to BOTH
+            lists. INVARIANT: no column here may appear in ``_RF_EXCLUDED``.
         """
-        raise NotImplementedError("P3")
+        df = self._df
+        numeric_cols: list[str] = []
+        embedding_cols: list[str] = []
+        for col in df.columns:
+            if col in _RF_EXCLUDED:
+                continue
+            ftype = self.types.get(col)
+            if ftype in _TORCH_NUMERIC_TYPES and df[col].dtype in _RF_DTYPE_OK:
+                numeric_cols.append(col)
+            elif ftype in _TORCH_EMBED_TYPES:
+                embedding_cols.append(col)
+        return numeric_cols, embedding_cols
 
     def for_generalized(self):
         """Generalized view (P4). Base numeric view + identity/demographic embed specs.

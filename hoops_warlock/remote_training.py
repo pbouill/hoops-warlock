@@ -75,21 +75,16 @@ DISPATCHER_NAME = "dispatcher"
 # Model definitions (shared by dispatcher-side extraction and worker training)
 # ---------------------------------------------------------------------------
 
-# Categorical token channels emitted by sequence_arrays_from_games, in order.
-CAT_CHANNELS = ["opponent_team", "day_of_week"]
-DOW_VOCAB = 7  # day_of_week is always 0-6
-
 
 class TransformerModel(nn.Module):
     """Transformer for sequential game prediction.
 
-    Categorical channels (opponent_team, day_of_week) arrive as integer token
-    ids in ``cat`` of shape ``(batch, seq_len, n_cat_channels)``. Each is
-    embedded, the embeddings are concatenated, projected to ``d_model`` and
-    ADDED to the projected numeric features before the encoder. When no vocab
-    is supplied (``team_vocab == dow_vocab == 0``) the model behaves exactly
-    like the original numeric-only version, keeping old constructors and
-    state_dicts compatible.
+    Categorical channels arrive as integer token ids in ``cat`` of shape
+    ``(batch, seq_len, n_cat_channels)`` — one channel per column in
+    ``for_torch()``'s ``embedding_cols``. Each is embedded (``cat_vocabs`` gives
+    the per-channel vocab size), the embeddings are concatenated, projected to
+    ``d_model`` and ADDED to the projected numeric features before the encoder.
+    When ``cat_vocabs`` is empty the model is numeric-only (no embedding layers).
     """
 
     def __init__(
@@ -100,15 +95,15 @@ class TransformerModel(nn.Module):
         num_layers: int = 2,
         output_dim: int = len(TARGETS),
         seq_len: int = SEQUENCE_LENGTH,
-        team_vocab: int = 0,
-        dow_vocab: int = 0,
+        cat_vocabs: list[int] | None = None,
         emb_dim: int = 8,
     ):
         super().__init__()
         self.input_projection = nn.Linear(input_dim, d_model)
         self.pos_encoding = nn.Parameter(torch.randn(seq_len, d_model))
-        self.team_vocab = team_vocab
-        self.dow_vocab = dow_vocab
+        # One vocab size per categorical embedding channel; order matches the
+        # cat_sequences channel axis. Empty/None -> numeric-only mode.
+        self.cat_vocabs = list(cat_vocabs) if cat_vocabs else []
         self._build_cat_embeddings(emb_dim, d_model)
 
         encoder_layer = nn.TransformerEncoderLayer(
@@ -122,25 +117,18 @@ class TransformerModel(nn.Module):
         self.output_head = nn.Linear(d_model, output_dim)
 
     def _build_cat_embeddings(self, emb_dim: int, out_dim: int) -> None:
-        """Create nn.Embedding per active categorical channel + a fusion layer."""
-        self.team_embedding = (
-            nn.Embedding(self.team_vocab, emb_dim) if self.team_vocab > 0 else None
+        """One nn.Embedding per categorical channel (cat_vocabs order) + fusion."""
+        self.cat_embeddings = nn.ModuleList(
+            nn.Embedding(v, emb_dim) for v in self.cat_vocabs
         )
-        self.dow_embedding = nn.Embedding(self.dow_vocab, emb_dim) if self.dow_vocab > 0 else None
-        n_emb = (emb_dim if self.team_embedding is not None else 0) + (
-            emb_dim if self.dow_embedding is not None else 0
-        )
+        n_emb = len(self.cat_vocabs) * emb_dim
         self.cat_projection = nn.Linear(n_emb, out_dim) if n_emb > 0 else None
 
     def _fuse_cats(self, x, cat):
-        """Embed categorical ids and add them to the projected numeric tensor."""
+        """Embed each categorical channel and add the fused result to x."""
         if cat is None or self.cat_projection is None:
             return x
-        parts = []
-        if self.team_embedding is not None:
-            parts.append(self.team_embedding(cat[..., 0]))
-        if self.dow_embedding is not None:
-            parts.append(self.dow_embedding(cat[..., 1]))
+        parts = [emb(cat[..., i]) for i, emb in enumerate(self.cat_embeddings)]
         return x + self.cat_projection(torch.cat(parts, dim=-1))
 
     def forward(self, x, cat=None):
@@ -157,8 +145,9 @@ class LSTMModel(nn.Module):
     """LSTM for sequential game prediction.
 
     Categorical channels are handled exactly as in :class:`TransformerModel`:
-    embedded, concatenated, projected to ``hidden_dim`` and added to the input
-    features before the LSTM. Vocab sizes of 0 disable the embeddings.
+    one embedding per channel (``cat_vocabs`` gives per-channel vocab sizes),
+    concatenated, projected to ``hidden_dim`` and added to the input features
+    before the LSTM. Empty ``cat_vocabs`` -> numeric-only (no embeddings).
     """
 
     def __init__(
@@ -167,8 +156,7 @@ class LSTMModel(nn.Module):
         hidden_dim: int = 64,
         num_layers: int = 2,
         output_dim: int = len(TARGETS),
-        team_vocab: int = 0,
-        dow_vocab: int = 0,
+        cat_vocabs: list[int] | None = None,
         emb_dim: int = 8,
     ):
         super().__init__()
@@ -183,28 +171,20 @@ class LSTMModel(nn.Module):
             dropout=0.1 if num_layers > 1 else 0,
         )
         self.output_head = nn.Linear(hidden_dim, output_dim)
-        self.team_vocab = team_vocab
-        self.dow_vocab = dow_vocab
+        self.cat_vocabs = list(cat_vocabs) if cat_vocabs else []
         self._build_cat_embeddings(emb_dim, hidden_dim)
 
     def _build_cat_embeddings(self, emb_dim: int, out_dim: int) -> None:
-        self.team_embedding = (
-            nn.Embedding(self.team_vocab, emb_dim) if self.team_vocab > 0 else None
+        self.cat_embeddings = nn.ModuleList(
+            nn.Embedding(v, emb_dim) for v in self.cat_vocabs
         )
-        self.dow_embedding = nn.Embedding(self.dow_vocab, emb_dim) if self.dow_vocab > 0 else None
-        n_emb = (emb_dim if self.team_embedding is not None else 0) + (
-            emb_dim if self.dow_embedding is not None else 0
-        )
+        n_emb = len(self.cat_vocabs) * emb_dim
         self.cat_projection = nn.Linear(n_emb, out_dim) if n_emb > 0 else None
 
     def _fuse_cats(self, x, cat):
         if cat is None or self.cat_projection is None:
             return x
-        parts = []
-        if self.team_embedding is not None:
-            parts.append(self.team_embedding(cat[..., 0]))
-        if self.dow_embedding is not None:
-            parts.append(self.dow_embedding(cat[..., 1]))
+        parts = [emb(cat[..., i]) for i, emb in enumerate(self.cat_embeddings)]
         return x + self.cat_projection(torch.cat(parts, dim=-1))
 
     def forward(self, x, cat=None):
@@ -229,36 +209,59 @@ def rf_arrays_from_games(games_df) -> dict[str, Any]:
     return {"X": X, "y": y, "feature_cols": feature_cols}
 
 
-def sequence_arrays_from_games(games_df) -> dict[str, Any]:
+def sequence_arrays_from_games(games_df, base=None) -> dict[str, Any]:
     """Extract sliding-window (sequences, targets) arrays for torch models.
 
     Mirrors the local GameSequenceDataset windowing: ``sequences[i]`` is the
     feature block for games ``[i, i+seq_len)`` and ``targets[i]`` is the target
     row for game ``i + seq_len``.
 
-    Also emits ``cat_sequences``: an integer array of the same windowed shape
-    ``(count, seq_len, n_cat_channels)`` holding categorical token ids in
-    :data:`CAT_CHANNELS` order (opponent_team, day_of_week), plus the vocab
-    sizes ``team_vocab`` / ``dow_vocab`` the models need to build their
-    embedding tables. Existing keys (``sequences``, ``targets``) are unchanged,
-    so numeric-only consumers keep working.
+    Feature columns come from the typed base projection
+    (:meth:`BaseFeatureSet.for_torch`): ``numeric_cols`` become the dense input
+    channels; every categorical (LOW_CARD_CAT / HIGH_CARD_ID) becomes one
+    integer-token embedding channel mapped through the base-owned vocab (id 0 =
+    unknown). Emits ``cat_sequences`` ``(count, seq_len, n_cat)``, the per-channel
+    ``cat_vocabs`` sizes, the ``embedding_cols``/``numeric_cols`` names, and the
+    ``vocabs`` maps so a caller can persist them for predict-time mapping.
+
+    Args:
+        games_df: one player's engineered games (sorted by ``date`` internally).
+        base: optional pre-built :class:`BaseFeatureSet`. The generalized
+            cross-player path (:func:`generalized_arrays_from_cohort`) passes a
+            cohort-wide base so categorical token ids stay consistent across
+            pooled players; ``None`` builds one from ``games_df`` (per-player
+            path — behavior unchanged).
     """
+    from .feature_registry import BaseFeatureSet
+
     df = games_df.sort_values("date").reset_index(drop=True)
-    seq_cols = [
-        "points", "reboundsTotal", "assists", "steals", "blocks", "turnovers", "MP",
-        "days_rest", "is_home", "back_to_back",
-        "team_pts_avg", "team_reb_avg", "team_ast_avg",
-    ]
-    for col in seq_cols:
+    if base is None:
+        base = BaseFeatureSet(df)
+    numeric_cols, embedding_cols = base.for_torch()
+
+    for col in numeric_cols:
         df[col] = pd_to_numeric(df[col])
-    df[seq_cols] = df[seq_cols].fillna(0.0)
+    df[numeric_cols] = df[numeric_cols].fillna(0.0)
     df[TARGETS] = df[TARGETS].fillna(0.0)
 
-    seq_feat = df[seq_cols].to_numpy(dtype=np.float32)
+    seq_feat = df[numeric_cols].to_numpy(dtype=np.float32)
     tgt = df[TARGETS].to_numpy(dtype=np.float32)
-    cat_feat = np.stack(
-        [_opponent_team_ids(df), _day_of_week_ids(df)], axis=-1
-    ).astype(np.int64)
+
+    # One integer-token channel per categorical column, mapped via the base vocab
+    # (id 0 reserved for unknown/missing; observed values are 1..len(vocab)).
+    cat_vocabs: list[int] = []
+    cat_channels: list[np.ndarray] = []
+    vocabs_out: dict[str, dict] = {}
+    for col in embedding_cols:
+        vocab = base.vocabs.get(col, {})
+        vocabs_out[col] = vocab
+        ids = df[col].map(vocab).fillna(0).astype("int64").to_numpy()
+        cat_channels.append(ids)
+        cat_vocabs.append(len(vocab) + 1)
+    if cat_channels:
+        cat_feat = np.stack(cat_channels, axis=-1).astype(np.int64)
+    else:
+        cat_feat = np.zeros((len(df), 0), dtype=np.int64)
 
     n = len(df)
     if n <= SEQUENCE_LENGTH:
@@ -276,51 +279,175 @@ def sequence_arrays_from_games(games_df) -> dict[str, Any]:
     # Keep only windows that have a following target game (matches the local
     # GameSequenceDataset: len(dataset) == n - SEQUENCE_LENGTH).
     sequences = np.ascontiguousarray(np.transpose(windows, (0, 2, 1))[:count])
-    cat_windows = sliding_window_view(cat_feat, window_shape=(SEQUENCE_LENGTH,), axis=0)
-    cat_sequences = np.ascontiguousarray(np.transpose(cat_windows, (0, 2, 1))[:count])
+    if cat_feat.shape[1] > 0:
+        cat_windows = sliding_window_view(cat_feat, window_shape=(SEQUENCE_LENGTH,), axis=0)
+        cat_sequences = np.ascontiguousarray(np.transpose(cat_windows, (0, 2, 1))[:count])
+    else:
+        cat_sequences = np.zeros((count, SEQUENCE_LENGTH, 0), dtype=np.int64)
     targets = tgt[SEQUENCE_LENGTH : SEQUENCE_LENGTH + count]
-    team_vocab = int(cat_feat[:, 0].max()) + 1 if n else 1
+
     return {
         "sequences": sequences,
         "targets": targets,
         "cat_sequences": cat_sequences,
-        "team_vocab": team_vocab,
-        "dow_vocab": DOW_VOCAB,
+        "cat_vocabs": cat_vocabs,
+        "embedding_cols": embedding_cols,
+        "numeric_cols": numeric_cols,
+        "vocabs": vocabs_out,
     }
 
 
-def _opponent_team_ids(df) -> np.ndarray:
-    """Deterministic opponentteamName -> token-id array (int64).
+def generalized_arrays_from_cohort(
+    cohort_frames: list[tuple[str, Any]],
+    demographics: dict[str, dict],
+    *,
+    model_type: str = "transformer",
+    age_bin_width: int = 2,
+    exp_bin_width: int = 2,
+    **train_kwargs: Any,
+) -> dict[str, Any]:
+    """Assemble a pooled cross-player payload for the generalized model (P4).
 
-    Ids come from a sorted-unique team-name map starting at 1; id 0 is
-    reserved for unknown/missing names. The stray int8 ``opponent_team``
-    column (dropped by get_feature_columns) is deliberately ignored — token
-    ids are always derived from ``opponentteamName``.
+    The generalized model is the per-player :class:`TransformerModel` /
+    :class:`LSTMModel` trained on a cohort pooled together — no new model class
+    or training path is needed. Three things make pooling work:
+
+    * **Numeric channels** are player-agnostic engineered stats, so windows
+      concatenate cleanly across players.
+    * **Categorical channels** are mapped through ONE cohort-wide vocab base
+      (:class:`BaseFeatureSet` built over the concatenated frames). Per-player
+      vocabs would hand conflicting ids to the same team/day and corrupt pooled
+      tokens, so the cohort shares a single base.
+    * **Four per-window context channels** — ``player_id``, ``position``,
+      ``age_bucket``, ``exp_bucket`` — are broadcast across the sequence so the
+      model can condition on WHO is playing. Age/experience are computed as of
+      each window's TARGET game date via :func:`_age_experience_at` (leakage-safe:
+      never future information); position comes from the cohort demographics.
+
+    Windowing/target alignment matches :func:`sequence_arrays_from_games`
+    (window ``i`` -> target row ``i + SEQUENCE_LENGTH``).
+
+    Args:
+        cohort_frames: ``[(player_slug, engineered_df), ...]``; each df needs a
+            ``date`` column (sorted internally) plus the base feature columns.
+        demographics: ``{player_slug: {'position', 'birth_date', 'draft_year',
+            'kaggle_data_start_date'}}`` from ``load_demographics_bulk``.
+        model_type: ``'transformer'`` or ``'lstm'`` (written into the payload).
+        age_bin_width / exp_bin_width: years per demographic bucket.
+        **train_kwargs: training-payload overrides (epochs, batch_size, d_model,
+            ...).
+
+    Returns:
+        A :func:`train_job`-compatible payload dict.
     """
-    if "opponentteamName" not in df.columns:
-        return np.zeros(len(df), dtype=np.int64)
-    names = df["opponentteamName"].astype("string")
-    id_map = {name: i + 1 for i, name in enumerate(sorted(names.dropna().unique()))}
-    return names.map(id_map).fillna(0).to_numpy(dtype=np.int64)
+    import pandas as pd  # lazy: dispatcher-side only; the worker stays torch+numpy
+    from .feature_registry import BaseFeatureSet
+    from .player_demographics import _age_experience_at
 
+    if not cohort_frames:
+        raise ValueError("generalized cohort is empty")
 
-def _day_of_week_ids(df) -> np.ndarray:
-    """Day-of-week token ids (0-6, int64) for the sequence channels.
+    # One cohort-wide base so every categorical channel shares a single vocab.
+    combined = pd.concat([df for _, df in cohort_frames], ignore_index=True)
+    base = BaseFeatureSet(combined)
+    numeric_cols, embedding_cols = base.for_torch()
 
-    Uses an existing 0-6 ``day_of_week`` column when present, otherwise
-    derives it from ``date``. Anything unparseable becomes 0.
-    """
-    if "day_of_week" in df.columns:
-        dow = pd_to_numeric(df["day_of_week"])
-    elif "date" in df.columns:
-        import pandas as pd
+    # Context vocabs: player identity (cohort order) + observed positions.
+    player_vocab = {slug: i + 1 for i, (slug, _) in enumerate(cohort_frames)}
+    pos_set: set[str] = set()
+    for slug, _ in cohort_frames:
+        p = (demographics.get(slug) or {}).get("position")
+        if isinstance(p, str) and p:
+            pos_set.add(p)
+    pos_values = sorted(pos_set)
+    position_vocab = {p: i + 1 for i, p in enumerate(pos_values)}
 
-        dt = pd.to_datetime(df["date"], errors="coerce").dt
-        # pandas >= 2.2 renamed dayofweek -> day_of_week; support both.
-        dow = (dt.day_of_week if hasattr(dt, "day_of_week") else dt.dayofweek).astype("float64")
-    else:
-        return np.zeros(len(df), dtype=np.int64)
-    return dow.fillna(0.0).clip(0, 6).to_numpy(dtype=np.int64)
+    all_seqs: list[np.ndarray] = []
+    all_cat: list[np.ndarray] = []
+    all_targets: list[np.ndarray] = []
+    all_ctx: list[np.ndarray] = []
+    skipped: list[str] = []
+
+    for slug, df in cohort_frames:
+        df = df.sort_values("date").reset_index(drop=True)
+        if len(df) <= SEQUENCE_LENGTH:
+            skipped.append(slug)
+            continue
+        arrays = sequence_arrays_from_games(df, base=base)
+        count = len(arrays["sequences"])
+
+        # Per-window context anchored at each window's TARGET game date.
+        demo = demographics.get(slug) or {}
+        target_dates = pd.to_datetime(
+            df["date"].iloc[SEQUENCE_LENGTH:SEQUENCE_LENGTH + count]
+        )
+        age_exp = [
+            _age_experience_at(
+                demo.get("birth_date"), demo.get("draft_year"),
+                demo.get("kaggle_data_start_date"), dt,
+            )
+            for dt in target_dates
+        ]
+        pid = player_vocab.get(slug, 0)
+        pos_id = position_vocab.get(demo.get("position"), 0)
+        age_ids = np.array(
+            [0 if a <= 0 else min(int(a // age_bin_width), 30) for a, _ in age_exp],
+            dtype=np.int64,
+        )
+        exp_ids = np.array(
+            [0 if e < 0 else min(int(e // exp_bin_width), 25) for _, e in age_exp],
+            dtype=np.int64,
+        )
+        ctx_i = np.stack([
+            np.full(count, pid, dtype=np.int64),
+            np.full(count, pos_id, dtype=np.int64),
+            age_ids,
+            exp_ids,
+        ], axis=-1)  # (count, 4)
+
+        all_seqs.append(arrays["sequences"])
+        all_cat.append(arrays["cat_sequences"])
+        all_targets.append(arrays["targets"])
+        all_ctx.append(ctx_i)
+
+    if not all_seqs:
+        raise ValueError(
+            f"no cohort player had enough games to window (need > {SEQUENCE_LENGTH}); "
+            f"skipped={skipped}"
+        )
+
+    sequences = np.concatenate(all_seqs, axis=0)
+    cat_base = np.concatenate(all_cat, axis=0)
+    targets = np.concatenate(all_targets, axis=0)
+    ctx = np.concatenate(all_ctx, axis=0)  # (N, 4)
+
+    # Broadcast the per-window context across the sequence, then append it to the
+    # base categorical channels -> (N, seq_len, n_base_cat + 4).
+    ctx_bcast = np.repeat(ctx[:, None, :], SEQUENCE_LENGTH, axis=1)
+    cat_sequences = np.concatenate([cat_base, ctx_bcast], axis=-1).astype(np.int64)
+
+    # cat_vocabs: base channels (cohort vocab) + the 4 context channels. Age ids
+    # are capped at 30 (vocab 31), experience at 25 (vocab 26); id 0 = unknown.
+    cat_vocabs = [len(base.vocabs.get(col, {})) + 1 for col in embedding_cols]
+    cat_vocabs += [len(player_vocab) + 1, len(position_vocab) + 1, 31, 26]
+
+    payload: dict[str, Any] = {
+        "sequences": sequences,
+        "targets": targets,
+        "cat_sequences": cat_sequences,
+        "cat_vocabs": cat_vocabs,
+        "model_type": model_type,
+        "player": f"cohort[{len(cohort_frames) - len(skipped)}]",
+        "embedding_cols": embedding_cols,
+        "numeric_cols": numeric_cols,
+        "context_cols": ["player_id", "position", "age_bucket", "exp_bucket"],
+        "vocabs": dict(base.vocabs),
+        "player_vocab": player_vocab,
+        "position_vocab": position_vocab,
+        "skipped_players": skipped,
+    }
+    payload.update(train_kwargs)
+    return payload
 
 
 def pd_to_numeric(series):
@@ -401,16 +528,15 @@ def train_torch(payload: dict[str, Any], kind: str) -> dict[str, Any]:
     """Train a Transformer or LSTM on dispatched sequence arrays.
 
     Optional categorical token channels arrive as ``cat_sequences`` (int64,
-    shape ``(n, seq_len, n_cat_channels)`` in :data:`CAT_CHANNELS` order) with
-    ``team_vocab`` / ``dow_vocab`` sizes. When absent, the models train in
-    numeric-only mode exactly as before.
+    shape ``(n, seq_len, n_cat_channels)`` — one channel per embedding column
+    from ``for_torch()``) with per-channel vocab sizes in ``cat_vocabs``. When
+    absent, the models train in numeric-only mode.
     """
     sequences = np.asarray(payload["sequences"], dtype=np.float32)
     targets = np.asarray(payload["targets"], dtype=np.float32)
     cat = payload.get("cat_sequences")
     cat_sequences = np.asarray(cat, dtype=np.int64) if cat is not None else None
-    team_vocab = int(payload.get("team_vocab", 0))
-    dow_vocab = int(payload.get("dow_vocab", 0))
+    cat_vocabs = [int(v) for v in payload.get("cat_vocabs", [])]
 
     epochs = int(payload.get("epochs", 50))
     batch_size = int(payload.get("batch_size", 32))
@@ -431,16 +557,14 @@ def train_torch(payload: dict[str, Any], kind: str) -> dict[str, Any]:
             d_model=int(payload.get("d_model", 64)),
             nhead=int(payload.get("nhead", 4)),
             num_layers=int(payload.get("num_layers", 2)),
-            team_vocab=team_vocab,
-            dow_vocab=dow_vocab,
+            cat_vocabs=cat_vocabs,
         ).to(device)
     elif kind == "lstm":
         model = LSTMModel(
             input_dim=input_dim,
             hidden_dim=int(payload.get("hidden_dim", 64)),
             num_layers=int(payload.get("num_layers", 2)),
-            team_vocab=team_vocab,
-            dow_vocab=dow_vocab,
+            cat_vocabs=cat_vocabs,
         ).to(device)
     else:
         raise ValueError(f"Unknown torch model kind: {kind}")
@@ -557,16 +681,14 @@ def predict_job(payload: dict[str, Any]) -> dict[str, Any]:
             d_model=int(payload.get("d_model", 64)),
             nhead=int(payload.get("nhead", 4)),
             num_layers=int(payload.get("num_layers", 2)),
-            team_vocab=int(payload.get("team_vocab", 0)),
-            dow_vocab=int(payload.get("dow_vocab", 0)),
+            cat_vocabs=[int(v) for v in payload.get("cat_vocabs", [])],
         )
     elif kind == "lstm":
         model = LSTMModel(
             input_dim=input_dim,
             hidden_dim=int(payload.get("hidden_dim", 64)),
             num_layers=int(payload.get("num_layers", 2)),
-            team_vocab=int(payload.get("team_vocab", 0)),
-            dow_vocab=int(payload.get("dow_vocab", 0)),
+            cat_vocabs=[int(v) for v in payload.get("cat_vocabs", [])],
         )
     else:
         raise ValueError(f"Unknown model_type: {kind}")

@@ -8,7 +8,7 @@ production training (batch_train.py) and benchmarking (benchmark_transformer_vs_
 Features:
 - Target statistics (13 stats)
 - Shooting percentages
-- Temporal features (days_rest, back_to_back, game_num, season_pct)
+- Temporal features (days_rest, back_to_back, in-season game_num, season_minutes_to_date)
 - Game context (is_home, is_win)
 - Tokenized opponent team and position
 - Team aggregates (teammate and opponent context)
@@ -879,19 +879,22 @@ def compute_variance_features(
 ) -> Dict[str, float]:
     """
     Compute variance and likelihood features based on career info up to sample date.
-    
+
     Features:
-    - Standard deviation of each stat over last 10 games (breakout/slump indicator)
     - Trend ratio: last-5 avg / career avg (> 1.5 = breakout, < 0.7 = slump)
-    - DNP count in last 10 games (injury/availability indicator)
-    - Minutes trend: slope of minutes over last 10 games (negative = declining)
     - Back-to-back count in last 10 games (fatigue indicator)
-    
+
+    The per-stat ``*_std_last_10``, ``dnp_count_last_10`` and ``mp_trend``
+    columns were removed in the P3 base finalization: they are derivable from
+    the raw last-10 columns the model already sees. ``trend_ratio``
+    (career-normalized) and ``b2b_count`` (needs dates) are NOT derivable from
+    the last-10 raw columns alone, so they are kept.
+
     Args:
         player_games: All games for this player, sorted by date
         game_date: Current game date (we look at games BEFORE this date)
         stats: List of stat columns to include (default: all 14)
-    
+
     Returns:
         Dict with variance and likelihood features
     """
@@ -916,17 +919,7 @@ def compute_variance_features(
         'assists': 'ast', 'foulsPersonal': 'pf'
     }
     
-    # 1. Standard deviation over last 10 games (breakout/slump indicator)
-    for stat in stats:
-        short_name = stat_name_map.get(stat, stat.lower())
-        if stat in past_games.columns:
-            stat_values = pd.to_numeric(past_games[stat], errors='coerce').head(10)
-            std_val = stat_values.std()
-            result[f'{short_name}_std_last_10'] = float(std_val) if pd.notna(std_val) else 0.0
-        else:
-            result[f'{short_name}_std_last_10'] = 0.0
-    
-    # 2. Trend ratio: last-5 avg / career avg
+    # 1. Trend ratio: last-5 avg / career avg
     # Career avg (played games only)
     played_games = past_games[pd.to_numeric(past_games['numMinutes'], errors='coerce').fillna(0) > 0]
     
@@ -952,27 +945,10 @@ def compute_variance_features(
             trend_ratio = 1.0  # Neutral if no career data
         
         result[f'{short_name}_trend_ratio'] = float(trend_ratio) if pd.notna(trend_ratio) else 1.0
-    
-    # 3. DNP count in last 10 games
-    last_10_games = past_games.head(10)
-    dnp_count = (pd.to_numeric(last_10_games['numMinutes'], errors='coerce').fillna(0) == 0).sum()
-    result['dnp_count_last_10'] = float(dnp_count)
-    
-    # 4. Minutes trend: slope of minutes over last 10 games
-    if 'numMinutes' in past_games.columns:
-        mp_values = pd.to_numeric(last_10_games['numMinutes'], errors='coerce').fillna(0).values
-        if len(mp_values) >= 2:
-            # Simple linear regression slope
-            x = np.arange(len(mp_values))
-            slope = np.polyfit(x, mp_values, 1)[0]
-            result['mp_trend'] = float(slope)
-        else:
-            result['mp_trend'] = 0.0
-    else:
-        result['mp_trend'] = 0.0
-    
-    # 5. Back-to-back count in last 10 games
+
+    # 2. Back-to-back count in last 10 games
     # A back-to-back is when a player played on consecutive days
+    last_10_games = past_games.head(10)
     if len(last_10_games) >= 2:
         dates = pd.to_datetime(last_10_games['gameDate'])
         played_mask = pd.to_numeric(last_10_games['numMinutes'], errors='coerce').fillna(0) > 0
@@ -996,7 +972,7 @@ def _add_designed_player_features(df: pd.DataFrame) -> pd.DataFrame:
     For each row, computes (using only games strictly BEFORE that row's date):
       - compute_raw_last_10_stats -> {short}_last_1 .. {short}_last_10 (15 stats)
       - compute_last_season_avg   -> {short}_last_season (14 stats)
-      - compute_variance_features -> std/trend-ratio/dnp/b2b/mp-trend family (31)
+      - compute_variance_features -> trend-ratio/b2b-count family (15)
 
     The head-to-head features (compute_h2h_raw_stats) are wired separately in
     engineer_features because they need full_dataset (all players' games).
@@ -1099,7 +1075,7 @@ def engineer_features(
     # row's date, so the target row's own stats never leak into its features.
     #   - compute_raw_last_10_stats: raw last-10 games incl. DNP (0-minute) rows
     #   - compute_last_season_avg:   prior-season averages (played games only)
-    #   - compute_variance_features: std/trend-ratio/dnp-count/mp-trend/b2b-count
+    #   - compute_variance_features: trend-ratio/b2b-count
     #   - compute_h2h_raw_stats:     last-5 head-to-head matchups, both sides
     # Per-row cost is O(games) each; see _add_designed_player_features for the loop.
     df = _add_designed_player_features(df)
@@ -1111,7 +1087,27 @@ def engineer_features(
     # Temporal features
     df['days_rest'] = df['date'].diff().dt.days.fillna(2).clip(lower=0)
     df['back_to_back'] = (df['days_rest'] <= 1).astype(int)
-    df['game_num'] = range(1, len(df) + 1)
+    # In-season game number: the game's number WITHIN ITS SEASON (1..~82,
+    # resets each season), ranked by date. Season-year uses the same convention
+    # as compute_last_season_avg: NBA seasons span Oct-Jun, so a game in
+    # month >= 7 belongs to the season ending that year, else the previous.
+    # Computed in DATE order within each season-year (robust to unsorted input
+    # rows and the NaT-date rows some parquets carry); results are assigned back
+    # by index label, which pandas aligns regardless of row order. fillna keeps
+    # the columns finite for unparseable-date rows (groupby drops NaN keys).
+    season_year = df['date'].dt.year.where(df['date'].dt.month >= 7, df['date'].dt.year - 1)
+    _mins = pd.to_numeric(df['numMinutes'], errors='coerce').fillna(0.0)
+    _order = pd.DataFrame({'_sy': season_year, '_d': df['date'], '_m': _mins},
+                          index=df.index).sort_values(['_sy', '_d'], kind='mergesort')
+    # game_num = 1-based position within the season-year, by date.
+    df['game_num'] = _order.groupby('_sy').cumcount().add(1).fillna(1)
+    # season_minutes_to_date = backward-looking cumulative numMinutes within the
+    # season: sum for games STRICTLY BEFORE this game (excludes the current
+    # game's minutes — numMinutes/MP is a target leak). cumsum-within-group minus
+    # the current row == sum of strictly-preceding rows, so a season's first game
+    # correctly gets 0 and no cross-season shift is needed.
+    _sea_min = _order.groupby('_sy')['_m'].cumsum() - _order['_m']
+    df['season_minutes_to_date'] = _sea_min.fillna(0.0)
     # df['season_pct'] = df['game_num'] / len(df)  # REMOVED - redundant with game_num
     
     # Day of week encoding (sin/cos for cyclical pattern)
