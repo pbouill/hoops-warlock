@@ -182,6 +182,95 @@ def test_train_job_lstm_with_categoricals():
     assert set(result["metrics"].keys()) == set(rt.TARGETS)
 
 
+def _cohort_frames(n_per_player: int = 25):
+    """Three synthetic players (identical frames; player_id tells them apart)."""
+    return [
+        ("player_a", _games_df(n_per_player)),
+        ("player_b", _games_df(n_per_player)),
+        ("player_c", _games_df(n_per_player)),
+    ]
+
+
+# player_c deliberately has NO demographics -> exercises the unknown (id 0) path.
+_COHORT_DEMOGRAPHICS = {
+    "player_a": {"position": "Guard", "birth_date": "1990-01-01",
+                 "draft_year": 2012, "kaggle_data_start_date": "2012-10-01"},
+    "player_b": {"position": "Center", "birth_date": "1985-05-05",
+                 "draft_year": 2007, "kaggle_data_start_date": "2007-10-01"},
+    "player_c": {"position": None, "birth_date": None,
+                 "draft_year": None, "kaggle_data_start_date": None},
+}
+
+
+def test_generalized_arrays_from_cohort_pools_players():
+    """Cross-player pooling: windows concatenate; 4 context channels ride along."""
+    payload = rt.generalized_arrays_from_cohort(_cohort_frames(25), _COHORT_DEMOGRAPHICS)
+
+    per_player = 25 - rt.SEQUENCE_LENGTH  # 15 windows each
+    n = 3 * per_player
+    assert payload["sequences"].shape == (n, rt.SEQUENCE_LENGTH, len(payload["numeric_cols"]))
+    assert payload["targets"].shape == (n, len(rt.TARGETS))
+
+    # cat channels = base embedding_cols + 4 context (player_id, position, age, exp)
+    n_base = len(payload["embedding_cols"])
+    assert payload["cat_sequences"].shape == (n, rt.SEQUENCE_LENGTH, n_base + 4)
+    assert payload["cat_sequences"].dtype == np.int64
+    assert len(payload["cat_vocabs"]) == n_base + 4
+    assert payload["context_cols"] == ["player_id", "position", "age_bucket", "exp_bucket"]
+
+
+def test_generalized_context_channels():
+    """player_id is constant per player block; context broadcasts across timesteps."""
+    payload = rt.generalized_arrays_from_cohort(_cohort_frames(25), _COHORT_DEMOGRAPHICS)
+    ctx = payload["cat_sequences"][..., -4:]  # (N, seq_len, 4)
+    per_player = 25 - rt.SEQUENCE_LENGTH
+
+    pid = ctx[..., 0]
+    assert (pid[:per_player] == 1).all()               # player_a -> 1
+    assert (pid[per_player:2 * per_player] == 2).all()  # player_b -> 2
+    assert (pid[2 * per_player:] == 3).all()            # player_c -> 3
+
+    # Context is per-WINDOW: identical across all 10 timesteps.
+    assert (ctx[:, 0, :] == ctx[:, -1, :]).all()
+
+    # player vocab = 3 cohort + unknown; position vocab = {Center, Guard} + unknown
+    # (player_c's None position is excluded from the vocab -> id 0).
+    assert payload["cat_vocabs"][-4] == 4
+    assert payload["cat_vocabs"][-3] == 3
+
+    # player_c has no demographics -> age/exp buckets fall to unknown (0).
+    assert (ctx[2 * per_player:, :, 2] == 0).all()  # age_bucket channel
+    assert (ctx[2 * per_player:, :, 3] == 0).all()  # exp_bucket channel
+
+
+def test_generalized_global_vocab_not_per_player():
+    """Pooled categorical ids come from ONE cohort vocab, not colliding per-player ones."""
+    def _frame(teams, n=20):
+        df = _games_df(n)
+        df["opponentteamName"] = [teams[i % len(teams)] for i in range(n)]
+        return df
+
+    payload = rt.generalized_arrays_from_cohort(
+        [("pa", _frame(["A0", "A1"])), ("pb", _frame(["B0", "B1"]))], {},
+    )
+    opp_idx = payload["embedding_cols"].index("opponentteamName")
+    # Disjoint team sets {A0,A1} + {B0,B1} -> one 4-team cohort vocab (+unknown = 5).
+    # Per-player vocabs would each be 2+unknown=3 and collide; pooling needs the 5.
+    assert payload["cat_vocabs"][opp_idx] == 5
+
+
+def test_generalized_payload_trains_with_existing_model():
+    """The pooled payload trains through the UNCHANGED train_job path (transformer)."""
+    payload = rt.generalized_arrays_from_cohort(
+        _cohort_frames(25), _COHORT_DEMOGRAPHICS,
+        model_type="transformer", epochs=1, batch_size=8,
+    )
+    result = rt.train_job(payload)
+    assert result["model_type"] == "transformer"
+    assert isinstance(result["artifact"], bytes) and len(result["artifact"]) > 0
+    assert set(result["metrics"].keys()) == set(rt.TARGETS)
+
+
 def _wait_for_server(proc: subprocess.Popen, port: int, timeout: float = 120.0) -> None:
     """Block until the worker's RPC store port accepts connections.
 

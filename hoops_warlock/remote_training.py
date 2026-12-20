@@ -209,7 +209,7 @@ def rf_arrays_from_games(games_df) -> dict[str, Any]:
     return {"X": X, "y": y, "feature_cols": feature_cols}
 
 
-def sequence_arrays_from_games(games_df) -> dict[str, Any]:
+def sequence_arrays_from_games(games_df, base=None) -> dict[str, Any]:
     """Extract sliding-window (sequences, targets) arrays for torch models.
 
     Mirrors the local GameSequenceDataset windowing: ``sequences[i]`` is the
@@ -223,11 +223,20 @@ def sequence_arrays_from_games(games_df) -> dict[str, Any]:
     unknown). Emits ``cat_sequences`` ``(count, seq_len, n_cat)``, the per-channel
     ``cat_vocabs`` sizes, the ``embedding_cols``/``numeric_cols`` names, and the
     ``vocabs`` maps so a caller can persist them for predict-time mapping.
+
+    Args:
+        games_df: one player's engineered games (sorted by ``date`` internally).
+        base: optional pre-built :class:`BaseFeatureSet`. The generalized
+            cross-player path (:func:`generalized_arrays_from_cohort`) passes a
+            cohort-wide base so categorical token ids stay consistent across
+            pooled players; ``None`` builds one from ``games_df`` (per-player
+            path — behavior unchanged).
     """
     from .feature_registry import BaseFeatureSet
 
     df = games_df.sort_values("date").reset_index(drop=True)
-    base = BaseFeatureSet(df)
+    if base is None:
+        base = BaseFeatureSet(df)
     numeric_cols, embedding_cols = base.for_torch()
 
     for col in numeric_cols:
@@ -286,6 +295,159 @@ def sequence_arrays_from_games(games_df) -> dict[str, Any]:
         "numeric_cols": numeric_cols,
         "vocabs": vocabs_out,
     }
+
+
+def generalized_arrays_from_cohort(
+    cohort_frames: list[tuple[str, Any]],
+    demographics: dict[str, dict],
+    *,
+    model_type: str = "transformer",
+    age_bin_width: int = 2,
+    exp_bin_width: int = 2,
+    **train_kwargs: Any,
+) -> dict[str, Any]:
+    """Assemble a pooled cross-player payload for the generalized model (P4).
+
+    The generalized model is the per-player :class:`TransformerModel` /
+    :class:`LSTMModel` trained on a cohort pooled together — no new model class
+    or training path is needed. Three things make pooling work:
+
+    * **Numeric channels** are player-agnostic engineered stats, so windows
+      concatenate cleanly across players.
+    * **Categorical channels** are mapped through ONE cohort-wide vocab base
+      (:class:`BaseFeatureSet` built over the concatenated frames). Per-player
+      vocabs would hand conflicting ids to the same team/day and corrupt pooled
+      tokens, so the cohort shares a single base.
+    * **Four per-window context channels** — ``player_id``, ``position``,
+      ``age_bucket``, ``exp_bucket`` — are broadcast across the sequence so the
+      model can condition on WHO is playing. Age/experience are computed as of
+      each window's TARGET game date via :func:`_age_experience_at` (leakage-safe:
+      never future information); position comes from the cohort demographics.
+
+    Windowing/target alignment matches :func:`sequence_arrays_from_games`
+    (window ``i`` -> target row ``i + SEQUENCE_LENGTH``).
+
+    Args:
+        cohort_frames: ``[(player_slug, engineered_df), ...]``; each df needs a
+            ``date`` column (sorted internally) plus the base feature columns.
+        demographics: ``{player_slug: {'position', 'birth_date', 'draft_year',
+            'kaggle_data_start_date'}}`` from ``load_demographics_bulk``.
+        model_type: ``'transformer'`` or ``'lstm'`` (written into the payload).
+        age_bin_width / exp_bin_width: years per demographic bucket.
+        **train_kwargs: training-payload overrides (epochs, batch_size, d_model,
+            ...).
+
+    Returns:
+        A :func:`train_job`-compatible payload dict.
+    """
+    import pandas as pd  # lazy: dispatcher-side only; the worker stays torch+numpy
+    from .feature_registry import BaseFeatureSet
+    from .player_demographics import _age_experience_at
+
+    if not cohort_frames:
+        raise ValueError("generalized cohort is empty")
+
+    # One cohort-wide base so every categorical channel shares a single vocab.
+    combined = pd.concat([df for _, df in cohort_frames], ignore_index=True)
+    base = BaseFeatureSet(combined)
+    numeric_cols, embedding_cols = base.for_torch()
+
+    # Context vocabs: player identity (cohort order) + observed positions.
+    player_vocab = {slug: i + 1 for i, (slug, _) in enumerate(cohort_frames)}
+    pos_set: set[str] = set()
+    for slug, _ in cohort_frames:
+        p = (demographics.get(slug) or {}).get("position")
+        if isinstance(p, str) and p:
+            pos_set.add(p)
+    pos_values = sorted(pos_set)
+    position_vocab = {p: i + 1 for i, p in enumerate(pos_values)}
+
+    all_seqs: list[np.ndarray] = []
+    all_cat: list[np.ndarray] = []
+    all_targets: list[np.ndarray] = []
+    all_ctx: list[np.ndarray] = []
+    skipped: list[str] = []
+
+    for slug, df in cohort_frames:
+        df = df.sort_values("date").reset_index(drop=True)
+        if len(df) <= SEQUENCE_LENGTH:
+            skipped.append(slug)
+            continue
+        arrays = sequence_arrays_from_games(df, base=base)
+        count = len(arrays["sequences"])
+
+        # Per-window context anchored at each window's TARGET game date.
+        demo = demographics.get(slug) or {}
+        target_dates = pd.to_datetime(
+            df["date"].iloc[SEQUENCE_LENGTH:SEQUENCE_LENGTH + count]
+        )
+        age_exp = [
+            _age_experience_at(
+                demo.get("birth_date"), demo.get("draft_year"),
+                demo.get("kaggle_data_start_date"), dt,
+            )
+            for dt in target_dates
+        ]
+        pid = player_vocab.get(slug, 0)
+        pos_id = position_vocab.get(demo.get("position"), 0)
+        age_ids = np.array(
+            [0 if a <= 0 else min(int(a // age_bin_width), 30) for a, _ in age_exp],
+            dtype=np.int64,
+        )
+        exp_ids = np.array(
+            [0 if e < 0 else min(int(e // exp_bin_width), 25) for _, e in age_exp],
+            dtype=np.int64,
+        )
+        ctx_i = np.stack([
+            np.full(count, pid, dtype=np.int64),
+            np.full(count, pos_id, dtype=np.int64),
+            age_ids,
+            exp_ids,
+        ], axis=-1)  # (count, 4)
+
+        all_seqs.append(arrays["sequences"])
+        all_cat.append(arrays["cat_sequences"])
+        all_targets.append(arrays["targets"])
+        all_ctx.append(ctx_i)
+
+    if not all_seqs:
+        raise ValueError(
+            f"no cohort player had enough games to window (need > {SEQUENCE_LENGTH}); "
+            f"skipped={skipped}"
+        )
+
+    sequences = np.concatenate(all_seqs, axis=0)
+    cat_base = np.concatenate(all_cat, axis=0)
+    targets = np.concatenate(all_targets, axis=0)
+    ctx = np.concatenate(all_ctx, axis=0)  # (N, 4)
+
+    # Broadcast the per-window context across the sequence, then append it to the
+    # base categorical channels -> (N, seq_len, n_base_cat + 4).
+    ctx_bcast = np.repeat(ctx[:, None, :], SEQUENCE_LENGTH, axis=1)
+    cat_sequences = np.concatenate([cat_base, ctx_bcast], axis=-1).astype(np.int64)
+
+    # cat_vocabs: base channels (cohort vocab) + the 4 context channels. Age ids
+    # are capped at 30 (vocab 31), experience at 25 (vocab 26); id 0 = unknown.
+    cat_vocabs = [len(base.vocabs.get(col, {})) + 1 for col in embedding_cols]
+    cat_vocabs += [len(player_vocab) + 1, len(position_vocab) + 1, 31, 26]
+
+    payload: dict[str, Any] = {
+        "sequences": sequences,
+        "targets": targets,
+        "cat_sequences": cat_sequences,
+        "cat_vocabs": cat_vocabs,
+        "model_type": model_type,
+        "player": f"cohort[{len(cohort_frames) - len(skipped)}]",
+        "embedding_cols": embedding_cols,
+        "numeric_cols": numeric_cols,
+        "context_cols": ["player_id", "position", "age_bucket", "exp_bucket"],
+        "vocabs": dict(base.vocabs),
+        "player_vocab": player_vocab,
+        "position_vocab": position_vocab,
+        "skipped_players": skipped,
+    }
+    payload.update(train_kwargs)
+    return payload
 
 
 def pd_to_numeric(series):

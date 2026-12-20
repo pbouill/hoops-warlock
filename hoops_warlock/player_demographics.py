@@ -2,16 +2,61 @@
 """
 Player demographics data loader.
 
-Loads player age and experience data from the database for feature engineering.
+Loads player age, experience, and position data from the database for feature
+engineering. Provides:
+  - load_player_demographics(player_slug): per-slug age/experience (as of a date)
+  - load_demographics_bulk(player_slugs): one-query static attributes for a
+    cross-player cohort (position, birth_date, draft_year, first-game date)
+  - _age_experience_at(...): shared age/experience math so training pipelines
+    can compute demographics as of each game date (leakage-safe) instead of
+    leaking today's age into past games.
 """
 
 import sqlite3
 import pandas as pd
 from datetime import datetime
-from typing import Dict, Optional
+from typing import Dict, List, Optional
 import logging
 
 logger = logging.getLogger(__name__)
+
+# Columns the bulk loader pulls (static per-player attributes).
+_PLAYERS_COLS = "player_slug, position, birth_date, draft_year, kaggle_data_start_date"
+
+
+def _age_experience_at(birth_date_str, draft_year, kaggle_start_date_str, reference_date):
+    """Compute (player_age, nba_experience) as of reference_date.
+
+    Single source of truth for the demographics math, shared by
+    load_player_demographics and the cross-player pipeline. Age is fractional
+    years since birth; experience is years since draft (NBA season starts
+    ~October), falling back to first-game date when draft_year is missing/-1.
+    """
+    age = 0.0
+    experience = 0.0
+
+    if birth_date_str:
+        try:
+            birth_date = pd.to_datetime(birth_date_str)
+            age = max(0.0, float((reference_date - birth_date).days / 365.25))
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"Error calculating age from {birth_date_str!r}: {e}")
+
+    if draft_year and draft_year > 0:
+        try:
+            experience = max(0.0, float(
+                (reference_date.year - draft_year) + (reference_date.month - 10) / 12.0
+            ))
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"Error calculating experience from draft_year {draft_year}: {e}")
+    elif kaggle_start_date_str:
+        try:
+            first_game = pd.to_datetime(kaggle_start_date_str)
+            experience = max(0.0, float((reference_date - first_game).days / 365.25))
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"Error calculating experience from first game: {e}")
+
+    return age, experience
 
 
 def load_player_demographics(player_slug: str, as_of_date: str = None) -> Dict:
@@ -45,52 +90,71 @@ def load_player_demographics(player_slug: str, as_of_date: str = None) -> Dict:
         
         birth_date_str, draft_year, kaggle_start_date = row
         
-        demographics = {
-            'player_age': 0.0,
-            'nba_experience': 0.0
-        }
-        
         # Use as_of_date if provided, otherwise current date
         if as_of_date:
             reference_date = pd.to_datetime(as_of_date)
         else:
             reference_date = pd.to_datetime(datetime.now().strftime('%Y-%m-%d'))
         
-        # Calculate age as of reference date (fractional years since last birthday)
-        if birth_date_str:
-            try:
-                birth_date = pd.to_datetime(birth_date_str)
-                # Calculate exact age in years (including fractional part)
-                age_years = (reference_date - birth_date).days / 365.25
-                demographics['player_age'] = max(0.0, float(age_years))
-            except Exception as e:
-                logger.warning(f"Error calculating age for {player_slug}: {e}")
+        age, experience = _age_experience_at(
+            birth_date_str, draft_year, kaggle_start_date, reference_date
+        )
+        demographics = {'player_age': age, 'nba_experience': experience}
         
-        # Calculate NBA experience
-        # Prefer draft year if valid, otherwise use first game date
-        if draft_year and draft_year > 0:
-            try:
-                # Experience = years since draft (as float for partial years)
-                experience = (reference_date.year - draft_year) + \
-                           (reference_date.month - 10) / 12.0  # NBA season starts ~October
-                demographics['nba_experience'] = max(0.0, float(experience))
-            except Exception as e:
-                logger.warning(f"Error calculating experience for {player_slug}: {e}")
-        elif kaggle_start_date:
-            # Fallback: use first game date
-            try:
-                first_game_date = pd.to_datetime(kaggle_start_date)
-                experience = (reference_date - first_game_date).days / 365.25
-                demographics['nba_experience'] = max(0.0, float(experience))
-            except Exception as e:
-                logger.warning(f"Error calculating experience from first game for {player_slug}: {e}")
-        
-        logger.info(f"Loaded demographics for {player_slug} as of {as_of_date or 'today'}: age={demographics['player_age']:.1f}, experience={demographics['nba_experience']:.1f}")
+        logger.info(
+            f"Loaded demographics for {player_slug} as of {as_of_date or 'today'}: "
+            f"age={age:.1f}, experience={experience:.1f}"
+        )
         return demographics
         
     except Exception as e:
         logger.error(f"Error loading player demographics for {player_slug}: {e}")
         return {'player_age': 0.0, 'nba_experience': 0.0}
+
+
+def load_demographics_bulk(player_slugs: Optional[List[str]] = None) -> Dict[str, Dict]:
+    """Bulk-load static player attributes for a cohort (or all players).
+
+    One query instead of N per-slug calls — the cross-player (generalized)
+    pipeline needs demographics + position for many players. Returns the raw
+    attributes; age/experience are time-varying and computed downstream via
+    _age_experience_at as of each game date, so nothing leaks future info.
+
+    Args:
+        player_slugs: cohort slugs to load; None = every player in app.db.
+
+    Returns:
+        {player_slug: {'position': str|None, 'birth_date': str|None,
+                       'draft_year': int|None, 'kaggle_data_start_date': str|None}}
+    """
+    try:
+        conn = sqlite3.connect('app.db')
+        cursor = conn.cursor()
+        if player_slugs:
+            placeholders = ','.join('?' * len(player_slugs))
+            cursor.execute(
+                f'SELECT {_PLAYERS_COLS} FROM players WHERE player_slug IN ({placeholders})',
+                list(player_slugs),
+            )
+        else:
+            cursor.execute(f'SELECT {_PLAYERS_COLS} FROM players')
+        rows = cursor.fetchall()
+        conn.close()
+
+        result = {
+            slug: {
+                'position': pos,
+                'birth_date': bd,
+                'draft_year': dy,
+                'kaggle_data_start_date': ksd,
+            }
+            for slug, pos, bd, dy, ksd in rows
+        }
+        logger.info(f"Bulk-loaded demographics for {len(result)} players")
+        return result
+    except Exception as e:  # noqa: BLE001
+        logger.error(f"Error bulk-loading demographics: {e}")
+        return {}
 
 
 def add_player_demographics(df: pd.DataFrame, player_slug: str, use_game_dates: bool = False) -> pd.DataFrame:
@@ -144,3 +208,7 @@ if __name__ == '__main__':
     # Test with Gordon
     demographics = load_player_demographics('gordoa01')
     print(f"Gordon demographics: {demographics}")
+
+    # Bulk-load a small cohort (cross-player pipeline prereq)
+    bulk = load_demographics_bulk(['tatumj01', 'gordoa01', 'jamesl01'])
+    print(f"Bulk cohort ({len(bulk)}): {bulk}")
