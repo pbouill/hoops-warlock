@@ -362,16 +362,32 @@ def generalized_arrays_from_cohort(
     pos_values = sorted(pos_set)
     position_vocab = {p: i + 1 for i, p in enumerate(pos_values)}
 
-    all_seqs: list[np.ndarray] = []
-    all_cat: list[np.ndarray] = []
-    all_targets: list[np.ndarray] = []
-    all_ctx: list[np.ndarray] = []
+    # Pre-pass: total windows + skipped players (counts need no sorting). Pooling
+    # pre-allocates the output arrays and fills per-player slices -- the old
+    # np.concatenate(all_*) held the per-player list AND its result at once (2x
+    # sequences resident), which OOM-killed the 170p pooling at 704 features.
     skipped: list[str] = []
+    n_windows = 0
+    for slug, df in cohort_frames:
+        if len(df) <= SEQUENCE_LENGTH:
+            skipped.append(slug)
+        else:
+            n_windows += len(df) - SEQUENCE_LENGTH
+    if n_windows == 0:
+        raise ValueError(
+            f"no cohort player had enough games to window (need > {SEQUENCE_LENGTH}); "
+            f"skipped={skipped}"
+        )
 
+    sequences = np.empty((n_windows, SEQUENCE_LENGTH, len(numeric_cols)), dtype=np.float32)
+    cat_base = np.empty((n_windows, SEQUENCE_LENGTH, len(embedding_cols)), dtype=np.int64)
+    targets = np.empty((n_windows, len(TARGETS)), dtype=np.float32)
+    ctx = np.empty((n_windows, 4), dtype=np.int64)
+
+    offset = 0
     for slug, df in cohort_frames:
         df = df.sort_values("date").reset_index(drop=True)
         if len(df) <= SEQUENCE_LENGTH:
-            skipped.append(slug)
             continue
         arrays = sequence_arrays_from_games(df, base=base)
         count = len(arrays["sequences"])
@@ -405,21 +421,11 @@ def generalized_arrays_from_cohort(
             exp_ids,
         ], axis=-1)  # (count, 4)
 
-        all_seqs.append(arrays["sequences"])
-        all_cat.append(arrays["cat_sequences"])
-        all_targets.append(arrays["targets"])
-        all_ctx.append(ctx_i)
-
-    if not all_seqs:
-        raise ValueError(
-            f"no cohort player had enough games to window (need > {SEQUENCE_LENGTH}); "
-            f"skipped={skipped}"
-        )
-
-    sequences = np.concatenate(all_seqs, axis=0)
-    cat_base = np.concatenate(all_cat, axis=0)
-    targets = np.concatenate(all_targets, axis=0)
-    ctx = np.concatenate(all_ctx, axis=0)  # (N, 4)
+        sequences[offset:offset + count] = arrays["sequences"]
+        cat_base[offset:offset + count] = arrays["cat_sequences"]
+        targets[offset:offset + count] = arrays["targets"]
+        ctx[offset:offset + count] = ctx_i
+        offset += count
 
     # Broadcast the per-window context across the sequence, then append it to the
     # base categorical channels -> (N, seq_len, n_base_cat + 4).
@@ -531,6 +537,12 @@ def train_torch(payload: dict[str, Any], kind: str) -> dict[str, Any]:
     shape ``(n, seq_len, n_cat_channels)`` — one channel per embedding column
     from ``for_torch()``) with per-channel vocab sizes in ``cat_vocabs``. When
     absent, the models train in numeric-only mode.
+
+    Evaluation protocol: windows are shuffled (seeded) before splitting so the
+    train/val boundary is a random holdout rather than the tail of pool order.
+    Training uses the train slice only; validation runs on the held-out slice.
+    Early stopping halts when val loss fails to improve for ``patience`` epochs
+    (default 10); the best-val-loss weights are kept for the final artifact.
     """
     sequences = np.asarray(payload["sequences"], dtype=np.float32)
     targets = np.asarray(payload["targets"], dtype=np.float32)
@@ -541,7 +553,17 @@ def train_torch(payload: dict[str, Any], kind: str) -> dict[str, Any]:
     epochs = int(payload.get("epochs", 50))
     batch_size = int(payload.get("batch_size", 32))
     seed = int(payload.get("seed", 42))
+    patience = int(payload.get("patience", 10))
     torch.manual_seed(seed)
+
+    # Shuffle windows so the train/val split is a random holdout, not pool-order tail.
+    n = len(sequences)
+    rng = np.random.default_rng(seed)
+    perm = rng.permutation(n)
+    sequences = sequences[perm]
+    targets = targets[perm]
+    if cat_sequences is not None:
+        cat_sequences = cat_sequences[perm]
 
     device = _resolve_device()
     seq_tensor = torch.from_numpy(sequences).to(device)
@@ -569,17 +591,38 @@ def train_torch(payload: dict[str, Any], kind: str) -> dict[str, Any]:
     else:
         raise ValueError(f"Unknown torch model kind: {kind}")
 
+    # Held-out split: train on first 80%, validate on last 20% (post-shuffle).
+    eval_size = max(1, n // 5)
+    eval_start = n - eval_size
+    train_slice = slice(0, eval_start)
+    val_slice = slice(eval_start, n)
+
     if cat_tensor is not None:
-        dataset = torch.utils.data.TensorDataset(seq_tensor, cat_tensor, tgt_tensor)
+        train_ds = torch.utils.data.TensorDataset(
+            seq_tensor[train_slice], cat_tensor[train_slice], tgt_tensor[train_slice]
+        )
+        val_seq, val_cat, val_tgt = (
+            seq_tensor[val_slice],
+            cat_tensor[val_slice],
+            tgt_tensor[val_slice],
+        )
     else:
-        dataset = torch.utils.data.TensorDataset(seq_tensor, tgt_tensor)
-    dataloader = torch.utils.data.DataLoader(dataset, batch_size=batch_size, shuffle=True)
+        train_ds = torch.utils.data.TensorDataset(seq_tensor[train_slice], tgt_tensor[train_slice])
+        val_seq, val_cat, val_tgt = seq_tensor[val_slice], None, tgt_tensor[val_slice]
+
+    dataloader = torch.utils.data.DataLoader(train_ds, batch_size=batch_size, shuffle=True)
 
     optimizer = optim.Adam(model.parameters(), lr=0.001)
     criterion = nn.MSELoss()
 
-    model.train()
+    # Early-stopping state: track best val loss + save best weights.
+    best_val_loss = float("inf")
+    best_state: dict[str, torch.Tensor] | None = None
+    bad_epochs = 0
+    epochs_run = epochs
+
     for epoch in range(epochs):
+        model.train()
         total_loss = 0.0
         for batch in dataloader:
             if cat_tensor is not None:
@@ -592,21 +635,56 @@ def train_torch(payload: dict[str, Any], kind: str) -> dict[str, Any]:
             loss.backward()
             optimizer.step()
             total_loss += loss.item()
-        if (epoch + 1) % 10 == 0:
-            logger.info("Epoch %d/%d, Loss: %.4f", epoch + 1, epochs, total_loss / len(dataloader))
+        train_loss = total_loss / max(1, len(dataloader))
 
-    # Evaluate on the last 20% of sequences.
-    eval_size = max(1, len(dataset) // 5)
-    eval_start = len(dataset) - eval_size
+        # Per-epoch val loss (batched) for early stopping.
+        model.eval()
+        with torch.no_grad():
+            val_loss_sum = 0.0
+            val_batches = 0
+            for i in range(0, len(val_seq), batch_size):
+                vs = val_seq[i : i + batch_size]
+                vt = val_tgt[i : i + batch_size]
+                vc = val_cat[i : i + batch_size] if val_cat is not None else None
+                vl = criterion(model(vs, vc), vt)
+                val_loss_sum += vl.item()
+                val_batches += 1
+        val_loss = val_loss_sum / max(1, val_batches)
+
+        if (epoch + 1) % 10 == 0 or epoch == 0:
+            logger.info(
+                "Epoch %d/%d, train_loss=%.4f val_loss=%.4f",
+                epoch + 1, epochs, train_loss, val_loss,
+            )
+
+        if val_loss < best_val_loss - 1e-6:
+            best_val_loss = val_loss
+            best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+            bad_epochs = 0
+            epochs_run = epoch + 1
+        else:
+            bad_epochs += 1
+            if bad_epochs >= patience:
+                logger.info(
+                    "Early stop at epoch %d (patience %d, best val_loss %.4f)",
+                    epoch + 1, patience, best_val_loss,
+                )
+                break
+
+    # Restore best weights before final eval + artifact serialization.
+    if best_state is not None:
+        model.load_state_dict(best_state)
+
+    # Final metrics on the held-out val slice (per-sample, as before).
     model.eval()
     with torch.no_grad():
         preds = []
         trues = []
-        for i in range(eval_start, len(dataset)):
-            cat_i = cat_tensor[i].unsqueeze(0) if cat_tensor is not None else None
-            p = model(seq_tensor[i].unsqueeze(0), cat_i)
+        for i in range(len(val_seq)):
+            cat_i = val_cat[i].unsqueeze(0) if val_cat is not None else None
+            p = model(val_seq[i].unsqueeze(0), cat_i)
             preds.append(p.squeeze(0).cpu().numpy())
-            trues.append(tgt_tensor[i].cpu().numpy())
+            trues.append(val_tgt[i].cpu().numpy())
     all_preds = np.vstack(preds)
     all_trues = np.vstack(trues)
     metrics = _metrics_from_predictions(all_trues, all_preds)
@@ -622,6 +700,8 @@ def train_torch(payload: dict[str, Any], kind: str) -> dict[str, Any]:
         "train_games": eval_start,
         "val_games": eval_size,
         "device": str(device),
+        "epochs_run": epochs_run,
+        "best_val_loss": best_val_loss,
     }
 
 
