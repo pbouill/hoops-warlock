@@ -194,16 +194,19 @@ def _cohort_frames(n_per_player: int = 25):
 # player_c deliberately has NO demographics -> exercises the unknown (id 0) path.
 _COHORT_DEMOGRAPHICS = {
     "player_a": {"position": "Guard", "birth_date": "1990-01-01",
-                 "draft_year": 2012, "kaggle_data_start_date": "2012-10-01"},
+                 "draft_year": 2012, "kaggle_data_start_date": "2012-10-01",
+                 "height_inches": 75, "weight_lbs": 200},
     "player_b": {"position": "Center", "birth_date": "1985-05-05",
-                 "draft_year": 2007, "kaggle_data_start_date": "2007-10-01"},
+                 "draft_year": 2007, "kaggle_data_start_date": "2007-10-01",
+                 "height_inches": 84, "weight_lbs": 250},
     "player_c": {"position": None, "birth_date": None,
-                 "draft_year": None, "kaggle_data_start_date": None},
+                 "draft_year": None, "kaggle_data_start_date": None,
+                 "height_inches": None, "weight_lbs": None},
 }
 
 
 def test_generalized_arrays_from_cohort_pools_players():
-    """Cross-player pooling: windows concatenate; 4 context channels ride along."""
+    """Cross-player pooling: windows concatenate; 6 context channels ride along."""
     payload = rt.generalized_arrays_from_cohort(_cohort_frames(25), _COHORT_DEMOGRAPHICS)
 
     per_player = 25 - rt.SEQUENCE_LENGTH  # 15 windows each
@@ -211,18 +214,20 @@ def test_generalized_arrays_from_cohort_pools_players():
     assert payload["sequences"].shape == (n, rt.SEQUENCE_LENGTH, len(payload["numeric_cols"]))
     assert payload["targets"].shape == (n, len(rt.TARGETS))
 
-    # cat channels = base embedding_cols + 4 context (player_id, position, age, exp)
+    # cat channels = base embedding_cols + 6 context (player_id, position, age,
+    # exp, height, weight)
     n_base = len(payload["embedding_cols"])
-    assert payload["cat_sequences"].shape == (n, rt.SEQUENCE_LENGTH, n_base + 4)
+    assert payload["cat_sequences"].shape == (n, rt.SEQUENCE_LENGTH, n_base + 6)
     assert payload["cat_sequences"].dtype == np.int64
-    assert len(payload["cat_vocabs"]) == n_base + 4
-    assert payload["context_cols"] == ["player_id", "position", "age_bucket", "exp_bucket"]
+    assert len(payload["cat_vocabs"]) == n_base + 6
+    assert payload["context_cols"] == ["player_id", "position", "age_bucket",
+                                       "exp_bucket", "height_bin", "weight_bin"]
 
 
 def test_generalized_context_channels():
     """player_id is constant per player block; context broadcasts across timesteps."""
     payload = rt.generalized_arrays_from_cohort(_cohort_frames(25), _COHORT_DEMOGRAPHICS)
-    ctx = payload["cat_sequences"][..., -4:]  # (N, seq_len, 4)
+    ctx = payload["cat_sequences"][..., -6:]  # (N, seq_len, 6)
     per_player = 25 - rt.SEQUENCE_LENGTH
 
     pid = ctx[..., 0]
@@ -233,14 +238,25 @@ def test_generalized_context_channels():
     # Context is per-WINDOW: identical across all 10 timesteps.
     assert (ctx[:, 0, :] == ctx[:, -1, :]).all()
 
+    # cat_vocabs tail = [player+1, position+1, age(31), exp(26), height(46), weight(36)]
     # player vocab = 3 cohort + unknown; position vocab = {Center, Guard} + unknown
     # (player_c's None position is excluded from the vocab -> id 0).
-    assert payload["cat_vocabs"][-4] == 4
-    assert payload["cat_vocabs"][-3] == 3
+    assert payload["cat_vocabs"][-6] == 4
+    assert payload["cat_vocabs"][-5] == 3
+    assert payload["cat_vocabs"][-2:] == [46, 36]
 
-    # player_c has no demographics -> age/exp buckets fall to unknown (0).
+    # player_c has no demographics -> age/exp/height/weight buckets fall to 0.
     assert (ctx[2 * per_player:, :, 2] == 0).all()  # age_bucket channel
     assert (ctx[2 * per_player:, :, 3] == 0).all()  # exp_bucket channel
+    assert (ctx[2 * per_player:, :, 4] == 0).all()  # height_bin channel
+    assert (ctx[2 * per_player:, :, 5] == 0).all()  # weight_bin channel
+
+    # height/weight are bucketed static channels: player_a (75", 200lbs) ->
+    # height 75//2=37, weight 200//10=20; player_b (84", 250lbs) -> 42, 25.
+    assert (ctx[:per_player, :, 4] == 37).all()
+    assert (ctx[:per_player, :, 5] == 20).all()
+    assert (ctx[per_player:2 * per_player, :, 4] == 42).all()
+    assert (ctx[per_player:2 * per_player, :, 5] == 25).all()
 
 
 def test_generalized_global_vocab_not_per_player():

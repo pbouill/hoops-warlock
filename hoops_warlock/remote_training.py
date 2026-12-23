@@ -382,7 +382,7 @@ def generalized_arrays_from_cohort(
     sequences = np.empty((n_windows, SEQUENCE_LENGTH, len(numeric_cols)), dtype=np.float32)
     cat_base = np.empty((n_windows, SEQUENCE_LENGTH, len(embedding_cols)), dtype=np.int64)
     targets = np.empty((n_windows, len(TARGETS)), dtype=np.float32)
-    ctx = np.empty((n_windows, 4), dtype=np.int64)
+    ctx = np.empty((n_windows, 6), dtype=np.int64)
 
     offset = 0
     for slug, df in cohort_frames:
@@ -414,12 +414,20 @@ def generalized_arrays_from_cohort(
             [0 if e < 0 else min(int(e // exp_bin_width), 25) for _, e in age_exp],
             dtype=np.int64,
         )
+        # Height/weight are static per player -> constant context channels (like
+        # pid/pos_id), bucketed to match the age/exp convention (0 = unknown).
+        h_in = demo.get("height_inches")
+        w_lbs = demo.get("weight_lbs")
+        height_id = 0 if h_in is None else min(int(h_in) // 2, 45)
+        weight_id = 0 if w_lbs is None else min(int(w_lbs) // 10, 35)
         ctx_i = np.stack([
             np.full(count, pid, dtype=np.int64),
             np.full(count, pos_id, dtype=np.int64),
             age_ids,
             exp_ids,
-        ], axis=-1)  # (count, 4)
+            np.full(count, height_id, dtype=np.int64),
+            np.full(count, weight_id, dtype=np.int64),
+        ], axis=-1)  # (count, 6)
 
         sequences[offset:offset + count] = arrays["sequences"]
         cat_base[offset:offset + count] = arrays["cat_sequences"]
@@ -428,14 +436,15 @@ def generalized_arrays_from_cohort(
         offset += count
 
     # Broadcast the per-window context across the sequence, then append it to the
-    # base categorical channels -> (N, seq_len, n_base_cat + 4).
+    # base categorical channels -> (N, seq_len, n_base_cat + 6).
     ctx_bcast = np.repeat(ctx[:, None, :], SEQUENCE_LENGTH, axis=1)
     cat_sequences = np.concatenate([cat_base, ctx_bcast], axis=-1).astype(np.int64)
 
-    # cat_vocabs: base channels (cohort vocab) + the 4 context channels. Age ids
-    # are capped at 30 (vocab 31), experience at 25 (vocab 26); id 0 = unknown.
+    # cat_vocabs: base channels (cohort vocab) + the 6 context channels. Age ids
+    # are capped at 30 (vocab 31), experience at 25 (vocab 26), height at 45
+    # (vocab 46, 2-inch bins), weight at 35 (vocab 36, 10-lb bins); id 0 = unknown.
     cat_vocabs = [len(base.vocabs.get(col, {})) + 1 for col in embedding_cols]
-    cat_vocabs += [len(player_vocab) + 1, len(position_vocab) + 1, 31, 26]
+    cat_vocabs += [len(player_vocab) + 1, len(position_vocab) + 1, 31, 26, 46, 36]
 
     payload: dict[str, Any] = {
         "sequences": sequences,
@@ -446,7 +455,8 @@ def generalized_arrays_from_cohort(
         "player": f"cohort[{len(cohort_frames) - len(skipped)}]",
         "embedding_cols": embedding_cols,
         "numeric_cols": numeric_cols,
-        "context_cols": ["player_id", "position", "age_bucket", "exp_bucket"],
+        "context_cols": ["player_id", "position", "age_bucket", "exp_bucket",
+                         "height_bin", "weight_bin"],
         "vocabs": dict(base.vocabs),
         "player_vocab": player_vocab,
         "position_vocab": position_vocab,

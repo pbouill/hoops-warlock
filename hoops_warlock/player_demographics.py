@@ -21,7 +21,8 @@ import logging
 logger = logging.getLogger(__name__)
 
 # Columns the bulk loader pulls (static per-player attributes).
-_PLAYERS_COLS = "player_slug, position, birth_date, draft_year, kaggle_data_start_date"
+_PLAYERS_COLS = ("player_slug, position, birth_date, draft_year, "
+                 "kaggle_data_start_date, height_inches, weight_lbs")
 
 
 def _age_experience_at(birth_date_str, draft_year, kaggle_start_date_str, reference_date):
@@ -125,7 +126,8 @@ def load_demographics_bulk(player_slugs: Optional[List[str]] = None) -> Dict[str
 
     Returns:
         {player_slug: {'position': str|None, 'birth_date': str|None,
-                       'draft_year': int|None, 'kaggle_data_start_date': str|None}}
+                       'draft_year': int|None, 'kaggle_data_start_date': str|None,
+                       'height_inches': int|None, 'weight_lbs': int|None}}
     """
     try:
         conn = sqlite3.connect('app.db')
@@ -147,8 +149,10 @@ def load_demographics_bulk(player_slugs: Optional[List[str]] = None) -> Dict[str
                 'birth_date': bd,
                 'draft_year': dy,
                 'kaggle_data_start_date': ksd,
+                'height_inches': h,
+                'weight_lbs': w,
             }
-            for slug, pos, bd, dy, ksd in rows
+            for slug, pos, bd, dy, ksd, h, w in rows
         }
         logger.info(f"Bulk-loaded demographics for {len(result)} players")
         return result
