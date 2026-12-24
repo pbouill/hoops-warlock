@@ -224,6 +224,51 @@ def test_generalized_arrays_from_cohort_pools_players():
                                        "exp_bucket", "height_bin", "weight_bin"]
 
 
+def test_generalized_streaming_parity_with_in_memory(tmp_path):
+    """Streaming pooling == in-memory pooling (same payload; float16 sequences).
+
+    generalized_arrays_from_cohort_streaming reads frames from disk one player at a
+    time and allocates float16 directly. This proves it yields the SAME windows,
+    targets, categorical ids, vocabs and skip-list as the in-memory path, so the
+    240p build can stream without changing any model input.
+    """
+    frames = _cohort_frames(25)
+    mem = rt.generalized_arrays_from_cohort(frames, _COHORT_DEMOGRAPHICS)
+
+    # Checkpoint each engineered frame to disk, then stream from the paths.
+    paths = []
+    for slug, df in frames:
+        p = tmp_path / f"{slug}.pkl"
+        df.to_pickle(p)
+        paths.append((slug, str(p)))
+    stream = rt.generalized_arrays_from_cohort_streaming(paths, _COHORT_DEMOGRAPHICS)
+
+    per_player = 25 - rt.SEQUENCE_LENGTH
+    n = 3 * per_player
+
+    # Identical shapes + metadata.
+    assert stream["sequences"].shape == mem["sequences"].shape
+    assert stream["sequences"].shape == (n, rt.SEQUENCE_LENGTH, len(mem["numeric_cols"]))
+    assert stream["targets"].shape == mem["targets"].shape
+    assert stream["cat_sequences"].shape == mem["cat_sequences"].shape
+    assert stream["cat_vocabs"] == mem["cat_vocabs"]
+    assert stream["player_vocab"] == mem["player_vocab"]
+    assert stream["position_vocab"] == mem["position_vocab"]
+    assert stream["skipped_players"] == mem["skipped_players"]
+    assert stream["embedding_cols"] == mem["embedding_cols"]
+    assert stream["numeric_cols"] == mem["numeric_cols"]
+
+    # sequences: streaming is float16 (lossless per docs/payload_precision.md);
+    # in-memory is float32. The float16 cast of the in-memory arrays must match.
+    assert stream["sequences"].dtype == np.float16
+    assert mem["sequences"].dtype == np.float32
+    np.testing.assert_array_equal(stream["sequences"], mem["sequences"].astype(np.float16))
+
+    # targets + categorical ids: exact (same computation, same dtypes).
+    np.testing.assert_array_equal(stream["targets"], mem["targets"])
+    np.testing.assert_array_equal(stream["cat_sequences"], mem["cat_sequences"])
+
+
 def test_generalized_context_channels():
     """player_id is constant per player block; context broadcasts across timesteps."""
     payload = rt.generalized_arrays_from_cohort(_cohort_frames(25), _COHORT_DEMOGRAPHICS)

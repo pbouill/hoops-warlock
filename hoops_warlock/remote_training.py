@@ -297,6 +297,65 @@ def sequence_arrays_from_games(games_df, base=None) -> dict[str, Any]:
     }
 
 
+def _context_block(
+    slug: str,
+    df,
+    count: int,
+    demographics: dict[str, dict],
+    player_vocab: dict[str, int],
+    position_vocab: dict[str, int],
+    age_bin_width: int,
+    exp_bin_width: int,
+) -> np.ndarray:
+    """Per-window context channels for one player's ``count`` windows.
+
+    Returns an ``(count, 6)`` int64 block -- ``[player_id, position, age_bucket,
+    exp_bucket, height_bin, weight_bin]`` -- anchored at each window's TARGET game
+    date. Leakage-safe: age/experience come from :func:`_age_experience_at` as of
+    the target date (never future information); height/weight are static per player
+    so they broadcast to constant channels (0 = unknown), bucketed to match the
+    age/exp convention. Shared by the in-memory and streaming pooling paths so the
+    context contract has ONE canonical definition.
+    """
+    import pandas as pd  # lazy: dispatcher-side only
+
+    from .player_demographics import _age_experience_at
+
+    demo = demographics.get(slug) or {}
+    target_dates = pd.to_datetime(
+        df["date"].iloc[SEQUENCE_LENGTH:SEQUENCE_LENGTH + count]
+    )
+    age_exp = [
+        _age_experience_at(
+            demo.get("birth_date"), demo.get("draft_year"),
+            demo.get("kaggle_data_start_date"), dt,
+        )
+        for dt in target_dates
+    ]
+    pid = player_vocab.get(slug, 0)
+    pos_id = position_vocab.get(demo.get("position"), 0)
+    age_ids = np.array(
+        [0 if a <= 0 else min(int(a // age_bin_width), 30) for a, _ in age_exp],
+        dtype=np.int64,
+    )
+    exp_ids = np.array(
+        [0 if e < 0 else min(int(e // exp_bin_width), 25) for _, e in age_exp],
+        dtype=np.int64,
+    )
+    h_in = demo.get("height_inches")
+    w_lbs = demo.get("weight_lbs")
+    height_id = 0 if h_in is None else min(int(h_in) // 2, 45)
+    weight_id = 0 if w_lbs is None else min(int(w_lbs) // 10, 35)
+    return np.stack([
+        np.full(count, pid, dtype=np.int64),
+        np.full(count, pos_id, dtype=np.int64),
+        age_ids,
+        exp_ids,
+        np.full(count, height_id, dtype=np.int64),
+        np.full(count, weight_id, dtype=np.int64),
+    ], axis=-1)  # (count, 6)
+
+
 def generalized_arrays_from_cohort(
     cohort_frames: list[tuple[str, Any]],
     demographics: dict[str, dict],
@@ -341,8 +400,8 @@ def generalized_arrays_from_cohort(
         A :func:`train_job`-compatible payload dict.
     """
     import pandas as pd  # lazy: dispatcher-side only; the worker stays torch+numpy
+
     from .feature_registry import BaseFeatureSet
-    from .player_demographics import _age_experience_at
 
     if not cohort_frames:
         raise ValueError("generalized cohort is empty")
@@ -393,41 +452,8 @@ def generalized_arrays_from_cohort(
         count = len(arrays["sequences"])
 
         # Per-window context anchored at each window's TARGET game date.
-        demo = demographics.get(slug) or {}
-        target_dates = pd.to_datetime(
-            df["date"].iloc[SEQUENCE_LENGTH:SEQUENCE_LENGTH + count]
-        )
-        age_exp = [
-            _age_experience_at(
-                demo.get("birth_date"), demo.get("draft_year"),
-                demo.get("kaggle_data_start_date"), dt,
-            )
-            for dt in target_dates
-        ]
-        pid = player_vocab.get(slug, 0)
-        pos_id = position_vocab.get(demo.get("position"), 0)
-        age_ids = np.array(
-            [0 if a <= 0 else min(int(a // age_bin_width), 30) for a, _ in age_exp],
-            dtype=np.int64,
-        )
-        exp_ids = np.array(
-            [0 if e < 0 else min(int(e // exp_bin_width), 25) for _, e in age_exp],
-            dtype=np.int64,
-        )
-        # Height/weight are static per player -> constant context channels (like
-        # pid/pos_id), bucketed to match the age/exp convention (0 = unknown).
-        h_in = demo.get("height_inches")
-        w_lbs = demo.get("weight_lbs")
-        height_id = 0 if h_in is None else min(int(h_in) // 2, 45)
-        weight_id = 0 if w_lbs is None else min(int(w_lbs) // 10, 35)
-        ctx_i = np.stack([
-            np.full(count, pid, dtype=np.int64),
-            np.full(count, pos_id, dtype=np.int64),
-            age_ids,
-            exp_ids,
-            np.full(count, height_id, dtype=np.int64),
-            np.full(count, weight_id, dtype=np.int64),
-        ], axis=-1)  # (count, 6)
+        ctx_i = _context_block(slug, df, count, demographics, player_vocab,
+                               position_vocab, age_bin_width, exp_bin_width)
 
         sequences[offset:offset + count] = arrays["sequences"]
         cat_base[offset:offset + count] = arrays["cat_sequences"]
@@ -453,6 +479,138 @@ def generalized_arrays_from_cohort(
         "cat_vocabs": cat_vocabs,
         "model_type": model_type,
         "player": f"cohort[{len(cohort_frames) - len(skipped)}]",
+        "embedding_cols": embedding_cols,
+        "numeric_cols": numeric_cols,
+        "context_cols": ["player_id", "position", "age_bucket", "exp_bucket",
+                         "height_bin", "weight_bin"],
+        "vocabs": dict(base.vocabs),
+        "player_vocab": player_vocab,
+        "position_vocab": position_vocab,
+        "skipped_players": skipped,
+    }
+    payload.update(train_kwargs)
+    return payload
+
+
+def generalized_arrays_from_cohort_streaming(
+    cohort_frame_paths: list[tuple[str, str]],
+    demographics: dict[str, dict],
+    *,
+    model_type: str = "transformer",
+    age_bin_width: int = 2,
+    exp_bin_width: int = 2,
+    seq_dtype=np.float16,
+    **train_kwargs: Any,
+) -> dict[str, Any]:
+    """Memory-bounded streaming variant of :func:`generalized_arrays_from_cohort`.
+
+    Identical payload contract (windowing/target alignment, the cohort-wide
+    :class:`BaseFeatureSet` vocab base, and the six context channels), but the
+    engineered frames are read from DISK one player at a time instead of being held
+    in RAM as a list. Host memory during pooling is therefore bounded by roughly
+    ``{combined frame the base owns} + {one player's frame + its transient arrays}
+    + {the output arrays}``, so a 240+ player cohort -- full careers, ZERO
+    truncation -- pools on an 8 GB host without the OOM that killed the monolithic
+    float32 path.
+
+    Two passes over the checkpoint files:
+      1. Load each frame, count windows, concatenate once to build the shared base;
+         the per-player list is freed immediately after (the base owns `combined`).
+      2. Reload each frame individually, map it through the shared base, fill a
+         pre-allocated output slice, and free the frame before the next player.
+
+    Sequences are allocated directly in `seq_dtype` (default float16 -- lossless per
+    docs/payload_precision.md), so there is no float32 intermediate and no post-hoc
+    `.astype` cast (the old pool-then-cast peak was ~1.5x the sequences array).
+
+    Args:
+        cohort_frame_paths: ``[(player_slug, path_to_pickled_engineered_df), ...]``;
+            each pickle holds the engineered frame with a ``date`` column.
+        demographics: same mapping as :func:`generalized_arrays_from_cohort`.
+        model_type / age_bin_width / exp_bin_width: as for the in-memory variant.
+        seq_dtype: dtype for the sequences output (float16 default).
+        **train_kwargs: training-payload overrides.
+
+    Returns:
+        A :func:`train_job`-compatible payload dict -- same keys/shape as the
+        in-memory variant, with ``sequences`` carrying `seq_dtype`.
+    """
+    import pandas as pd  # lazy: dispatcher-side only
+
+    from .feature_registry import BaseFeatureSet
+
+    if not cohort_frame_paths:
+        raise ValueError("generalized cohort is empty")
+
+    # ---- Pass 1: count windows + build the cohort-wide base from disk --------
+    loaded: list[tuple[str, Any]] = []
+    skipped: list[str] = []
+    n_windows = 0
+    for slug, path in cohort_frame_paths:
+        df = pd.read_pickle(path)
+        if len(df) <= SEQUENCE_LENGTH:
+            skipped.append(slug)
+        else:
+            n_windows += len(df) - SEQUENCE_LENGTH
+            loaded.append((slug, df))
+    if n_windows == 0:
+        raise ValueError(
+            f"no cohort player had enough games to window (need > {SEQUENCE_LENGTH}); "
+            f"skipped={skipped}"
+        )
+    combined = pd.concat([df for _, df in loaded], ignore_index=True)
+    base = BaseFeatureSet(combined)
+    numeric_cols, embedding_cols = base.for_torch()
+    del loaded  # free per-player frames; the base owns `combined` from here
+
+    # Context vocabs: player identity (cohort order) + observed positions.
+    player_vocab = {slug: i + 1 for i, (slug, _) in enumerate(cohort_frame_paths)}
+    pos_set: set[str] = set()
+    for slug, _ in cohort_frame_paths:
+        p = (demographics.get(slug) or {}).get("position")
+        if isinstance(p, str) and p:
+            pos_set.add(p)
+    position_vocab = {p: i + 1 for i, p in enumerate(sorted(pos_set))}
+
+    # ---- Allocate outputs directly in seq_dtype (no float32 intermediate) ----
+    sequences = np.empty((n_windows, SEQUENCE_LENGTH, len(numeric_cols)), dtype=seq_dtype)
+    cat_base = np.empty((n_windows, SEQUENCE_LENGTH, len(embedding_cols)), dtype=np.int64)
+    targets = np.empty((n_windows, len(TARGETS)), dtype=np.float32)
+    ctx = np.empty((n_windows, 6), dtype=np.int64)
+
+    # ---- Pass 2: reload each frame, fill its slice, free it -----------------
+    offset = 0
+    for slug, path in cohort_frame_paths:
+        # read_pickle types as DataFrame|Series; we pickle DataFrames. Bind to Any
+        # so .sort_values resolves -- matches the in-memory path's Any-typed frames.
+        frame: Any = pd.read_pickle(path)
+        frame = frame.sort_values("date").reset_index(drop=True)
+        if len(frame) <= SEQUENCE_LENGTH:
+            continue
+        arrays = sequence_arrays_from_games(frame, base=base)
+        count = len(arrays["sequences"])
+        ctx_i = _context_block(slug, frame, count, demographics, player_vocab,
+                               position_vocab, age_bin_width, exp_bin_width)
+        sequences[offset:offset + count] = arrays["sequences"]
+        cat_base[offset:offset + count] = arrays["cat_sequences"]
+        targets[offset:offset + count] = arrays["targets"]
+        ctx[offset:offset + count] = ctx_i
+        offset += count
+        del frame, arrays, ctx_i  # RAM bounded by one player + the outputs
+
+    # ---- Finalize (mirrors generalized_arrays_from_cohort's tail exactly) ----
+    ctx_bcast = np.repeat(ctx[:, None, :], SEQUENCE_LENGTH, axis=1)
+    cat_sequences = np.concatenate([cat_base, ctx_bcast], axis=-1).astype(np.int64)
+    cat_vocabs = [len(base.vocabs.get(col, {})) + 1 for col in embedding_cols]
+    cat_vocabs += [len(player_vocab) + 1, len(position_vocab) + 1, 31, 26, 46, 36]
+
+    payload: dict[str, Any] = {
+        "sequences": sequences,
+        "targets": targets,
+        "cat_sequences": cat_sequences,
+        "cat_vocabs": cat_vocabs,
+        "model_type": model_type,
+        "player": f"cohort[{len(cohort_frame_paths) - len(skipped)}]",
         "embedding_cols": embedding_cols,
         "numeric_cols": numeric_cols,
         "context_cols": ["player_id", "position", "age_bucket", "exp_bucket",
