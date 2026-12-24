@@ -167,7 +167,9 @@ def test_train_job_transformer_with_categoricals():
     import torch
 
     arrays = rt.sequence_arrays_from_games(_games_df())
-    state = torch.load(io.BytesIO(result["artifact"]), weights_only=True)
+    state, loss_type = rt._artifact_unpack(
+        torch.load(io.BytesIO(result["artifact"]), weights_only=True))
+    assert loss_type == "mse"  # default; this test trains without loss_type
     assert len(arrays["cat_vocabs"]) == len(arrays["embedding_cols"])
     for i, vocab_size in enumerate(arrays["cat_vocabs"]):
         assert state[f"cat_embeddings.{i}.weight"].shape[0] == vocab_size
@@ -180,6 +182,70 @@ def test_train_job_lstm_with_categoricals():
     assert result["model_type"] == "lstm"
     assert isinstance(result["artifact"], bytes) and len(result["artifact"]) > 0
     assert set(result["metrics"].keys()) == set(rt.TARGETS)
+
+
+def test_build_criterion_selects_loss():
+    """loss_type selects the criterion; poisson uses the log link; unknown raises."""
+    import pytest
+    from torch import nn
+
+    assert isinstance(rt._build_criterion("mse"), nn.MSELoss)
+    pois = rt._build_criterion("poisson")
+    assert isinstance(pois, nn.PoissonNLLLoss) and pois.log_input is True
+    with pytest.raises(ValueError):
+        rt._build_criterion("nonsense")
+
+
+def test_artifact_unpack_backward_compatible():
+    """Bare state_dict -> (obj, 'mse'); wrapped dict -> (state_dict, loss_type)."""
+    import torch
+
+    sd = {"w": torch.zeros(2)}
+    assert rt._artifact_unpack(sd) == (sd, "mse")
+    assert rt._artifact_unpack({"state_dict": sd, "loss_type": "poisson"}) == (sd, "poisson")
+    # A wrapped dict missing loss_type defaults to mse (older artifacts).
+    assert rt._artifact_unpack({"state_dict": sd})[1] == "mse"
+
+
+def test_apply_link_maps_to_count_scale():
+    """poisson outputs are log-rates -> exp; mse outputs are counts -> identity."""
+    x = np.array([0.0, 1.0, -2.0], dtype=np.float32)
+    np.testing.assert_array_equal(rt._apply_link(x, "mse"), x)
+    np.testing.assert_allclose(rt._apply_link(x, "poisson"), np.exp(x))
+
+
+def test_train_job_poisson_end_to_end():
+    """Poisson log-link trains end-to-end; the artifact is self-describing.
+
+    Targets are non-negative counts (Poisson requires y >= 0). The artifact must
+    unpack to loss_type='poisson' so eval applies exp() -- the point of carrying
+    the link inside the artifact rather than assuming it at scoring time.
+    """
+    import io
+
+    import torch
+
+    rng = np.random.default_rng(7)
+    n, seq_len, feat = 40, rt.SEQUENCE_LENGTH, 13
+    payload = {
+        "model_type": "transformer",
+        "player": "test_player",
+        "sequences": rng.random((n, seq_len, feat)).astype(np.float32),
+        "targets": rng.integers(0, 8, size=(n, len(rt.TARGETS))).astype(np.float32),
+        "epochs": 2,
+        "batch_size": 8,
+        "loss_type": "poisson",
+    }
+    result = rt.train_job(payload)
+
+    assert result["loss_type"] == "poisson"
+    assert set(result["metrics"].keys()) == set(rt.TARGETS)
+    assert all(np.isfinite(m["mae"]) for m in result["metrics"].values())
+
+    state, loss_type = rt._artifact_unpack(
+        torch.load(io.BytesIO(result["artifact"]), weights_only=True))
+    assert loss_type == "poisson"
+    assert isinstance(state, dict) and len(state) > 0
 
 
 def _cohort_frames(n_per_player: int = 25):

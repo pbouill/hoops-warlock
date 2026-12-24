@@ -698,6 +698,58 @@ def train_rf(payload: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+# ---------------------------------------------------------------------------
+# Count-aware loss (forecast roadmap #1)
+# ---------------------------------------------------------------------------
+# All 12 targets are non-negative counts. MSE assumes Gaussian, constant-variance
+# error -- a poor fit for the low-count stats where R^2 is weakest (STL/BLK/OREB),
+# whose variance tracks their mean. A Poisson log-link likelihood (the model emits
+# log(rate); predictions are exp(output)) is the correct objective for counts and
+# handles y=0 with no special-casing. loss_type travels INSIDE the artifact so
+# every inference/eval path maps outputs back to count scale -- scoring a log-rate
+# as a count is silently wrong, so the link must be self-describing, not assumed.
+
+LOSS_TYPES = ("mse", "poisson")
+
+
+def _build_criterion(loss_type: str) -> nn.Module:
+    """Return the loss for a configured parameterization.
+
+    Poisson uses the log link (``log_input=True``): the model emits log(rate) and
+    PyTorch computes ``exp(log_input) - target*log_input`` in a numerically stable
+    way (the ``log(target!)`` term is dropped -- constant w.r.t. the parameters).
+    """
+    if loss_type == "mse":
+        return nn.MSELoss()
+    if loss_type == "poisson":
+        return nn.PoissonNLLLoss(log_input=True)
+    raise ValueError(f"Unknown loss_type {loss_type!r}; expected one of {LOSS_TYPES}")
+
+
+def _artifact_unpack(obj: Any) -> tuple[dict[str, torch.Tensor], str]:
+    """Split a loaded artifact into ``(state_dict, loss_type)``.
+
+    Backward-compatible: artifacts saved before count-aware loss are bare
+    state_dicts and unpack to ``(obj, "mse")``. Newer artifacts are dicts carrying
+    ``{"state_dict", "loss_type"}`` so the output link is self-describing.
+    """
+    if isinstance(obj, dict) and "state_dict" in obj:
+        return obj["state_dict"], str(obj.get("loss_type", "mse"))
+    return obj, "mse"
+
+
+def _apply_link(preds: np.ndarray, loss_type: str) -> np.ndarray:
+    """Map raw model output to the count scale before scoring.
+
+    Poisson outputs are log-rates -> ``exp``; mse outputs are already counts ->
+    identity. Every eval/inference path must run predictions through this so a
+    log-rate is never compared against a count.
+    """
+    if loss_type == "poisson":
+        return np.exp(preds)
+    return preds
+
+
 def train_torch(payload: dict[str, Any], kind: str) -> dict[str, Any]:
     """Train a Transformer or LSTM on dispatched sequence arrays.
 
@@ -722,6 +774,12 @@ def train_torch(payload: dict[str, Any], kind: str) -> dict[str, Any]:
     batch_size = int(payload.get("batch_size", 32))
     seed = int(payload.get("seed", 42))
     patience = int(payload.get("patience", 10))
+    # Count-aware loss (roadmap #1): "mse" (default, backward-compatible) or
+    # "poisson" (log-link for count targets). Validated here so a bad config fails
+    # before burning GPU; carried into the artifact so eval applies the right link.
+    loss_type = str(payload.get("loss_type", "mse"))
+    if loss_type not in LOSS_TYPES:
+        raise ValueError(f"Unknown loss_type {loss_type!r}; expected one of {LOSS_TYPES}")
     torch.manual_seed(seed)
 
     # Shuffle windows so the train/val split is a random holdout, not pool-order tail.
@@ -785,7 +843,7 @@ def train_torch(payload: dict[str, Any], kind: str) -> dict[str, Any]:
     dataloader = torch.utils.data.DataLoader(train_ds, batch_size=batch_size, shuffle=True)
 
     optimizer = optim.Adam(model.parameters(), lr=0.001)
-    criterion = nn.MSELoss()
+    criterion = _build_criterion(loss_type)
 
     # Early-stopping state: track best val loss + save best weights.
     best_val_loss = float("inf")
@@ -863,14 +921,18 @@ def train_torch(payload: dict[str, Any], kind: str) -> dict[str, Any]:
             p = model(val_seq[i].unsqueeze(0).to(device), cat_i)
             preds.append(p.squeeze(0).cpu().numpy())
             trues.append(val_tgt[i].cpu().numpy())
-    all_preds = np.vstack(preds)
+    # Map outputs to count scale before scoring: poisson emits log-rates (exp),
+    # mse already emits counts (identity). Scoring a log-rate as a count is wrong.
+    all_preds = _apply_link(np.vstack(preds), loss_type)
     all_trues = np.vstack(trues)
     metrics = _metrics_from_predictions(all_trues, all_preds)
 
-    # Serialize CPU state_dict (never ship CUDA tensors over RPC).
+    # Serialize CPU state_dict (never ship CUDA tensors over RPC), wrapped with
+    # loss_type so the artifact is self-describing: every loader knows whether the
+    # outputs are counts (mse) or log-rates (poisson) and applies the right link.
     cpu_state = {k: v.detach().cpu() for k, v in model.state_dict().items()}
     buf = io.BytesIO()
-    torch.save(cpu_state, buf)
+    torch.save({"state_dict": cpu_state, "loss_type": loss_type}, buf)
     return {
         "artifact": buf.getvalue(),
         "artifact_ext": ".pt",
@@ -880,6 +942,7 @@ def train_torch(payload: dict[str, Any], kind: str) -> dict[str, Any]:
         "device": str(device),
         "epochs_run": epochs_run,
         "best_val_loss": best_val_loss,
+        "loss_type": loss_type,
     }
 
 
@@ -951,7 +1014,9 @@ def predict_job(payload: dict[str, Any]) -> dict[str, Any]:
     else:
         raise ValueError(f"Unknown model_type: {kind}")
 
-    state = torch.load(io.BytesIO(artifact), map_location=device, weights_only=True)
+    state, loss_type = _artifact_unpack(
+        torch.load(io.BytesIO(artifact), map_location=device, weights_only=True)
+    )
     model.load_state_dict(state)
     model.to(device)
     model.eval()
@@ -963,6 +1028,7 @@ def predict_job(payload: dict[str, Any]) -> dict[str, Any]:
             preds = model(seq_tensor, cat_tensor).cpu().numpy()
         else:
             preds = model(seq_tensor).cpu().numpy()
+    preds = _apply_link(preds, loss_type)  # count scale (exp for poisson log-link)
 
     return {
         "predictions": preds,
