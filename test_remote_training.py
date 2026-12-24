@@ -15,6 +15,7 @@ import sys
 import time
 
 import numpy as np
+import pytest
 
 from hoops_warlock import remote_training as rt
 
@@ -246,6 +247,80 @@ def test_train_job_poisson_end_to_end():
         torch.load(io.BytesIO(result["artifact"]), weights_only=True))
     assert loss_type == "poisson"
     assert isinstance(state, dict) and len(state) > 0
+
+
+def test_train_torch_temporal_split_no_leakage():
+    """#4: split_mode='temporal' orders windows by target-game date -> train on the
+    past, validate on the future, with zero date overlap across the boundary.
+
+    window_dates are deliberately shuffled relative to pool order, so a correct
+    temporal split MUST sort by date (val_date_min > train_date_max) instead of
+    slicing the pool tail -- proving the honest forecast eval leaks no near-dupes.
+    """
+    rng = np.random.default_rng(7)
+    n, seq_len, feat = 40, rt.SEQUENCE_LENGTH, 13
+    # Day-ordinals (seconds), shuffled so pool order != date order on purpose.
+    window_dates = (rng.permutation(n) * 86_400).astype(np.int64)
+    payload = {
+        "sequences": rng.random((n, seq_len, feat)).astype(np.float32),
+        "targets": rng.random((n, len(rt.TARGETS))).astype(np.float32),
+        "window_dates": window_dates,
+        "split_mode": "temporal",
+        "epochs": 1,
+        "batch_size": 8,
+    }
+    result = rt.train_torch(payload, "transformer")
+
+    assert result["split_mode"] == "temporal"
+    boundary = result["split_boundary"]
+    assert boundary is not None
+    # No leakage: the newest train date is strictly older than the oldest val date.
+    assert boundary["val_date_min"] > boundary["train_date_max"]
+
+
+def test_train_torch_temporal_requires_window_dates():
+    """#4: temporal split without window_dates fails fast (before burning GPU)."""
+    rng = np.random.default_rng(7)
+    n, seq_len, feat = 40, rt.SEQUENCE_LENGTH, 13
+    payload = {
+        "sequences": rng.random((n, seq_len, feat)).astype(np.float32),
+        "targets": rng.random((n, len(rt.TARGETS))).astype(np.float32),
+        "split_mode": "temporal",  # window_dates deliberately absent
+        "epochs": 1,
+        "batch_size": 8,
+    }
+    with pytest.raises(ValueError, match="window_dates"):
+        rt.train_torch(payload, "transformer")
+
+
+def test_train_torch_invalid_split_mode():
+    """#4: an unknown split_mode fails fast with a clear error."""
+    rng = np.random.default_rng(7)
+    n, seq_len, feat = 40, rt.SEQUENCE_LENGTH, 13
+    payload = {
+        "sequences": rng.random((n, seq_len, feat)).astype(np.float32),
+        "targets": rng.random((n, len(rt.TARGETS))).astype(np.float32),
+        "split_mode": "bogus",
+        "epochs": 1,
+        "batch_size": 8,
+    }
+    with pytest.raises(ValueError, match="split_mode"):
+        rt.train_torch(payload, "transformer")
+
+
+def test_train_torch_random_split_backward_compat():
+    """Default (no split_mode key) stays a random holdout; no boundary recorded."""
+    rng = np.random.default_rng(7)
+    n, seq_len, feat = 40, rt.SEQUENCE_LENGTH, 13
+    payload = {
+        "sequences": rng.random((n, seq_len, feat)).astype(np.float32),
+        "targets": rng.random((n, len(rt.TARGETS))).astype(np.float32),
+        "epochs": 1,
+        "batch_size": 8,
+    }
+    result = rt.train_torch(payload, "transformer")
+    assert result["split_mode"] == "random"
+    assert result["split_boundary"] is None
 
 
 def _cohort_frames(n_per_player: int = 25):

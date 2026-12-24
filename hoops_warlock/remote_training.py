@@ -533,7 +533,10 @@ def generalized_arrays_from_cohort_streaming(
 
     Returns:
         A :func:`train_job`-compatible payload dict -- same keys/shape as the
-        in-memory variant, with ``sequences`` carrying `seq_dtype`.
+        in-memory variant, with ``sequences`` carrying `seq_dtype`, PLUS
+        ``window_dates`` / ``window_player_ids``: per-window metadata (the target
+        game's date as an int64 ns ordinal + the player's cohort index) that the
+        #4 temporal split consumes. The legacy in-memory path does not emit these.
     """
     import pandas as pd  # lazy: dispatcher-side only
 
@@ -577,6 +580,12 @@ def generalized_arrays_from_cohort_streaming(
     cat_base = np.empty((n_windows, SEQUENCE_LENGTH, len(embedding_cols)), dtype=np.int64)
     targets = np.empty((n_windows, len(TARGETS)), dtype=np.float32)
     ctx = np.empty((n_windows, 6), dtype=np.int64)
+    # Per-window metadata for the #4 temporal split: each window's target-game
+    # date (int64 ns ordinal -- globally sortable across players) + the player's
+    # cohort index. Window i of a date-sorted frame predicts game i+SEQ_LEN, so
+    # dates slice from SEQUENCE_LENGTH onward (see sequence_arrays_from_games).
+    window_dates = np.empty(n_windows, dtype=np.int64)
+    window_player_ids = np.empty(n_windows, dtype=np.int64)
 
     # ---- Pass 2: reload each frame, fill its slice, free it -----------------
     offset = 0
@@ -595,6 +604,12 @@ def generalized_arrays_from_cohort_streaming(
         cat_base[offset:offset + count] = arrays["cat_sequences"]
         targets[offset:offset + count] = arrays["targets"]
         ctx[offset:offset + count] = ctx_i
+        # Temporal-split metadata (#4): frame is date-sorted (above); window i's
+        # target game is row i+SEQUENCE_LENGTH, so its date is dates_ns[i+SEQ_LEN].
+        dates_ns = (pd.to_datetime(frame["date"]).to_numpy(dtype="datetime64[ns]")
+                    .view("int64"))
+        window_dates[offset:offset + count] = dates_ns[SEQUENCE_LENGTH:SEQUENCE_LENGTH + count]
+        window_player_ids[offset:offset + count] = player_vocab[slug]
         offset += count
         del frame, arrays, ctx_i  # RAM bounded by one player + the outputs
 
@@ -611,6 +626,8 @@ def generalized_arrays_from_cohort_streaming(
         "cat_vocabs": cat_vocabs,
         "model_type": model_type,
         "player": f"cohort[{len(cohort_frame_paths) - len(skipped)}]",
+        "window_dates": window_dates,
+        "window_player_ids": window_player_ids,
         "embedding_cols": embedding_cols,
         "numeric_cols": numeric_cols,
         "context_cols": ["player_id", "position", "age_bucket", "exp_bucket",
@@ -758,11 +775,13 @@ def train_torch(payload: dict[str, Any], kind: str) -> dict[str, Any]:
     from ``for_torch()``) with per-channel vocab sizes in ``cat_vocabs``. When
     absent, the models train in numeric-only mode.
 
-    Evaluation protocol: windows are shuffled (seeded) before splitting so the
-    train/val boundary is a random holdout rather than the tail of pool order.
-    Training uses the train slice only; validation runs on the held-out slice.
-    Early stopping halts when val loss fails to improve for ``patience`` epochs
-    (default 10); the best-val-loss weights are kept for the final artifact.
+    Evaluation protocol: ``split_mode`` orders windows before the 80/20 split.
+    "random" (default) shuffles (seeded) -> random holdout. "temporal" (#4) sorts
+    by each window's target-game date -> train on the past, validate on the future
+    (honest forecast eval; no near-duplicate leakage across the boundary). Training
+    uses the train slice only; validation runs on the held-out slice. Early stopping
+    halts when val loss fails to improve for ``patience`` epochs (default 10); the
+    best-val-loss weights are kept for the final artifact.
     """
     sequences = np.asarray(payload["sequences"], dtype=np.float32)
     targets = np.asarray(payload["targets"], dtype=np.float32)
@@ -780,12 +799,33 @@ def train_torch(payload: dict[str, Any], kind: str) -> dict[str, Any]:
     loss_type = str(payload.get("loss_type", "mse"))
     if loss_type not in LOSS_TYPES:
         raise ValueError(f"Unknown loss_type {loss_type!r}; expected one of {LOSS_TYPES}")
+    # Split mode (#4): "random" (default) = seeded-shuffle holdout; "temporal" =
+    # sort by target-game date, train past / validate future. Validated here so a
+    # bad config fails before burning GPU. Same 80/20 boundary as random, so the
+    # delta isolates split METHOD, not ratio.
+    split_mode = str(payload.get("split_mode", "random"))
+    if split_mode not in ("random", "temporal"):
+        raise ValueError(f"Unknown split_mode {split_mode!r}; expected 'random' or 'temporal'")
     torch.manual_seed(seed)
 
-    # Shuffle windows so the train/val split is a random holdout, not pool-order tail.
+    # Order windows for the split. "random": seeded shuffle -> random holdout.
+    # "temporal" (#4): stable argsort by target-game date -> first 80% is the past,
+    # last 20% the future (honest forecast eval, no boundary leakage).
     n = len(sequences)
     rng = np.random.default_rng(seed)
-    perm = rng.permutation(n)
+    if split_mode == "temporal":
+        window_dates = payload.get("window_dates")
+        if window_dates is None:
+            raise ValueError(
+                "split_mode='temporal' requires payload['window_dates'] (per-window "
+                "target-game date ordinals); re-pool with the streaming path to emit it"
+            )
+        window_dates = np.asarray(window_dates)
+        if len(window_dates) != n:
+            raise ValueError(f"window_dates length {len(window_dates)} != n windows {n}")
+        perm = np.argsort(window_dates, kind="stable")
+    else:
+        perm = rng.permutation(n)
     sequences = sequences[perm]
     targets = targets[perm]
     if cat_sequences is not None:
@@ -821,11 +861,31 @@ def train_torch(payload: dict[str, Any], kind: str) -> dict[str, Any]:
     else:
         raise ValueError(f"Unknown torch model kind: {kind}")
 
-    # Held-out split: train on first 80%, validate on last 20% (post-shuffle).
+    # Held-out split: train on first 80%, validate on last 20% (post-ordering:
+    # seeded shuffle for "random", date-sort for "temporal" -> past/future).
     eval_size = max(1, n // 5)
     eval_start = n - eval_size
     train_slice = slice(0, eval_start)
     val_slice = slice(eval_start, n)
+
+    # Self-certify the split: for temporal, record + log the ACTUAL train/val date
+    # boundary so the run proves past-vs-future (the whole point of #4). Never trust
+    # the flag without the echo. split_boundary rides back in the result for tests.
+    split_boundary: dict[str, int] | None = None
+    if split_mode == "temporal":
+        wd_sorted = window_dates[perm]  # date-ordered (perm = argsort of window_dates)
+        train_date_max = int(wd_sorted[eval_start - 1])
+        val_date_min = int(wd_sorted[eval_start])
+        split_boundary = {"train_date_max": train_date_max, "val_date_min": val_date_min}
+        logger.info(
+            "split_mode=temporal: train %d [%s .. %s] | val %d [%s .. %s]",
+            eval_start, np.datetime64(int(wd_sorted[0]), "ns"),
+            np.datetime64(train_date_max, "ns"), eval_size,
+            np.datetime64(val_date_min, "ns"), np.datetime64(int(wd_sorted[-1]), "ns"),
+        )
+    else:
+        logger.info("split_mode=random: train %d / val %d (seeded shuffle holdout)",
+                    eval_start, eval_size)
 
     if cat_tensor is not None:
         train_ds = torch.utils.data.TensorDataset(
@@ -943,6 +1003,8 @@ def train_torch(payload: dict[str, Any], kind: str) -> dict[str, Any]:
         "epochs_run": epochs_run,
         "best_val_loss": best_val_loss,
         "loss_type": loss_type,
+        "split_mode": split_mode,
+        "split_boundary": split_boundary,
     }
 
 
