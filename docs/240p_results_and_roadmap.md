@@ -168,11 +168,24 @@ that were hitting a wall. `poisson` is now the recommended loss for count target
 Poisson artifacts are what's live on the worker. Negative-binomial is the optional refinement
 if more headroom is wanted.
 
-### #2 — Calibration shrinkage (post-hoc, no retrain)
+### #2 — Calibration shrinkage (post-hoc, no retrain)  ← *in-distribution: negative*
 
 Scale predictions toward the mean by an uncertainty factor. Targets R² on shifted/uncertain
-windows (the LeBron age-41 distribution-shift failure mode). Testable immediately on the
-converged 240p val predictions.
+windows (the LeBron age-41 distribution-shift failure mode).
+
+**In-distribution result (240p Poisson val, calibration sweep): negative.** The model is already
+calibrated in-distribution — there is nothing to shrink. Calibration slope (`true ~ a + b·pred`)
+averages **+1.045** (transformer) / **+1.057** (LSTM), slightly *above* 1: predictions are marginally
+**under**-dispersed, not overconfident. The global shrinkage sweep `pred' = mean + α·(pred − mean)`
+peaks at **α = 1.00** (transformer mean R² +0.3583, LSTM +0.3064); shrinking monotonically degrades
+R² (α=0.90 → +0.3540, α=0.70 → +0.3242). Only sliver of value: α=1.05–1.10 trims MAE ~0.4%
+(1.5702→1.5645) at neutral R² — not worth deploying. STL (+1.24) / TOV (+1.18) are the most
+under-dispersed but signal-bound, so expansion doesn't rescue them either.
+
+**Verdict:** in-distribution shrinkage is a dead end — early stopping on val already tunes dispersion,
+so there is no overconfidence to correct. #2's hypothesized value (*robustness to distribution shift*)
+cannot be measured on a random holdout; it needs **#4's temporal split** (train-past / validate-future)
+as the honest shifted eval set. #2-shift is deferred to and folded into #4.
 
 ### #3 — Last-10 baseline (validation)
 
