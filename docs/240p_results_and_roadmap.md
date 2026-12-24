@@ -12,18 +12,21 @@ to the digit), so R² is scored on the precise val slice the model early-stopped
 
 ## TL;DR
 
-- **The 240p model holds its signal.** Mean R² = **+0.352** (transformer) vs the 170p
-  cohort's **+0.366** — essentially unchanged. The higher MAE (1.572 vs 1.381) is
-  **eval-set variance, not a regression**: R² normalizes for the active-star cohort's
-  higher-variance targets and stayed put.
+- **The 240p model holds its signal — and now has an honest forecast number.** Random-split
+  mean R² = **+0.358** (Poisson transformer; Poisson is the cohort default since #1). The
+  trustworthy metric is **#4's temporal split**: train 2003→2025-04, validate the 2025-04→
+  2026-12 future window → R² **+0.2926** with MAE *flat* vs random (1.573 vs 1.570). The R²
+  drop is lower future-window variance + no leakage, not degradation.
 - **The ceiling is stat-specific.** Volume stats carry signal (FGA +0.55, 3PA +0.51,
   AST +0.49); sparse events hit a wall (STL +0.075, BLK +0.168, OREB +0.262). On blocks
   the model's MAE is *109% of the league-average block count* — barely beating a
   mean-guesser in relative terms.
-- **Transformer > LSTM on all 12 R² targets** (+0.352 vs +0.300), consistent with every
-  prior comparison.
-- **Next lever:** a count-aware loss (Poisson/NB) aimed squarely at the three sparse stats
-  dragging the mean down — where MSE's Gaussian constant-variance assumption fails worst.
+- **Transformer > LSTM on all 12 R² targets** (+0.358 vs +0.306, Poisson random-split;
+  +0.2926 vs +0.2368 temporal), consistent with every prior comparison.
+- **Roadmap status:** #1 count-aware loss → Poisson is the cohort default (sparse stats lifted:
+  BLK +30%, STL +31% relative). #2 calibration shrinkage → **closed** (negative in-distribution
+  *and* under shift — slope inverts to ~0.94 on the future window, but α=0.95 recovers only
+  +0.0015 R²). #4 temporal split → **done** (honest baseline above). #3 last-10 baseline → open.
 
 ---
 
@@ -168,7 +171,7 @@ that were hitting a wall. `poisson` is now the recommended loss for count target
 Poisson artifacts are what's live on the worker. Negative-binomial is the optional refinement
 if more headroom is wanted.
 
-### #2 — Calibration shrinkage (post-hoc, no retrain)  ← *in-distribution: negative*
+### #2 — Calibration shrinkage (post-hoc, no retrain)  ← *closed — negative in-distribution and under shift*
 
 Scale predictions toward the mean by an uncertainty factor. Targets R² on shifted/uncertain
 windows (the LeBron age-41 distribution-shift failure mode).
@@ -182,10 +185,13 @@ R² (α=0.90 → +0.3540, α=0.70 → +0.3242). Only sliver of value: α=1.05–
 (1.5702→1.5645) at neutral R² — not worth deploying. STL (+1.24) / TOV (+1.18) are the most
 under-dispersed but signal-bound, so expansion doesn't rescue them either.
 
-**Verdict:** in-distribution shrinkage is a dead end — early stopping on val already tunes dispersion,
-so there is no overconfidence to correct. #2's hypothesized value (*robustness to distribution shift*)
-cannot be measured on a random holdout; it needs **#4's temporal split** (train-past / validate-future)
-as the honest shifted eval set. #2-shift is deferred to and folded into #4.
+**Verdict — #2 closed (both halves negative):** in-distribution shrinkage is a dead end (early
+stopping on val already tunes dispersion). The shift-robustness half was measured on #4's temporal
+split (future window 2025-04→2026-12): the calibration slope flips to **0.949** (transformer) /
+**0.934** (LSTM) — *below* 1, i.e. mildly **overconfident under shift**, exactly the predicted
+failure mode. But light shrinkage (α=0.95) recovers only **+0.0015 R²** (+0.2941 vs +0.2926).
+#2's hypothesis is directionally confirmed yet negligible in magnitude: calibration shrinkage is
+not a lever, in-distribution or under shift. Closed.
 
 ### #3 — Last-10 baseline (validation)
 
@@ -193,11 +199,31 @@ as the honest shifted eval set. #2-shift is deferred to and folded into #4.
 temporal predictor per stat. The R² eval already reports MAE/mean (league-mean baseline);
 this adds the stronger per-player recent-average baseline.
 
-### #4 — Temporal-split evaluation (measurement validity)
+### #4 — Temporal-split evaluation  ← *done — honest forecast number*
 
-Retain per-window dates/player-ids off `ckpt_240p/` (~23 s re-pool) to evaluate
-train-on-past / validate-on-future instead of random holdout. Cleaner measurement; the
-random holdout can leak near-duplicate windows across the split boundary.
+**Built:** the streaming pooler now emits `window_dates` (int64 target-game date ordinal) +
+`window_player_ids` per window; `train_torch split_mode="temporal"` stable-argsorts by date →
+train oldest 80% / validate newest 20%, and self-certifies the actual train/val date boundary in
+the log + result. 4 tests (no-leakage via shuffled dates, window_dates-required, invalid-mode,
+random-backcompat); 20 green, ruff + ty clean.
+
+**Result (240p Poisson, re-pooled 111,810 windows):** self-certified boundary — train 89,448
+`[2003-11-18 .. 2025-04-25]`, val 22,362 `[2025-04-25 .. 2026-12-23]`. The model predicts the
+most recent ~20 months from 21.5 years of prior data, zero near-duplicate leakage.
+
+| | Random split | Temporal split | Δ |
+|---|---|---|---|
+| Transformer R² | +0.358 | **+0.2926** | −0.065 |
+| LSTM R² | +0.306 | **+0.2368** | −0.069 |
+| Transformer MAE | 1.570 | **1.573** | +0.003 (flat) |
+
+**Honest read:** MAE is *flat* — absolute forecast error on the true future window is essentially
+identical to the random holdout. The R² drop is mostly **not** degradation: the future window is a
+concentrated recent period with lower target variance than an all-era random holdout (the same error
+explains less of a smaller SS_tot), and the random holdout was mildly optimistic (leakage).
+**+0.2926 is the trustworthy "predict the future" number** — the model explains ~29% of variance on
+unseen recent games. Both models early-stopped at epoch 13 (the future window is genuinely harder
+to fit). This temporal split is also the honest shifted eval set that finally made #2 measurable.
 
 ---
 
