@@ -734,10 +734,14 @@ def train_torch(payload: dict[str, Any], kind: str) -> dict[str, Any]:
         cat_sequences = cat_sequences[perm]
 
     device = _resolve_device()
-    seq_tensor = torch.from_numpy(sequences).to(device)
-    tgt_tensor = torch.from_numpy(targets).to(device)
+    # Keep tensors on CPU -- the DataLoader moves per-batch to device, bounding
+    # GPU memory to ~batch_size * seq_len * n_features instead of the full dataset.
+    # On an 8 GB Jetson (unified memory), a 240p payload's float32 sequences alone
+    # are ~2.6 GiB; monolithic .to(device) OOMs. Batched transfer fits easily.
+    seq_tensor = torch.from_numpy(sequences)
+    tgt_tensor = torch.from_numpy(targets)
     cat_tensor = (
-        torch.from_numpy(cat_sequences).to(device) if cat_sequences is not None else None
+        torch.from_numpy(cat_sequences) if cat_sequences is not None else None
     )
 
     input_dim = sequences.shape[-1]
@@ -798,6 +802,12 @@ def train_torch(payload: dict[str, Any], kind: str) -> dict[str, Any]:
             else:
                 seq, tgt = batch
                 cat_b = None
+            # Tensors live on CPU; move just this batch to the device so GPU memory
+            # stays ~batch_size-sized instead of holding the full dataset (240p fix).
+            seq = seq.to(device)
+            tgt = tgt.to(device)
+            if cat_b is not None:
+                cat_b = cat_b.to(device)
             optimizer.zero_grad()
             loss = criterion(model(seq, cat_b), tgt)
             loss.backward()
@@ -811,9 +821,9 @@ def train_torch(payload: dict[str, Any], kind: str) -> dict[str, Any]:
             val_loss_sum = 0.0
             val_batches = 0
             for i in range(0, len(val_seq), batch_size):
-                vs = val_seq[i : i + batch_size]
-                vt = val_tgt[i : i + batch_size]
-                vc = val_cat[i : i + batch_size] if val_cat is not None else None
+                vs = val_seq[i : i + batch_size].to(device)
+                vt = val_tgt[i : i + batch_size].to(device)
+                vc = val_cat[i : i + batch_size].to(device) if val_cat is not None else None
                 vl = criterion(model(vs, vc), vt)
                 val_loss_sum += vl.item()
                 val_batches += 1
@@ -849,8 +859,8 @@ def train_torch(payload: dict[str, Any], kind: str) -> dict[str, Any]:
         preds = []
         trues = []
         for i in range(len(val_seq)):
-            cat_i = val_cat[i].unsqueeze(0) if val_cat is not None else None
-            p = model(val_seq[i].unsqueeze(0), cat_i)
+            cat_i = val_cat[i].unsqueeze(0).to(device) if val_cat is not None else None
+            p = model(val_seq[i].unsqueeze(0).to(device), cat_i)
             preds.append(p.squeeze(0).cpu().numpy())
             trues.append(val_tgt[i].cpu().numpy())
     all_preds = np.vstack(preds)
