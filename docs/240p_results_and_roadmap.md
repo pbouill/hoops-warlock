@@ -120,7 +120,7 @@ a wash (✗). The remaining levers are **loss function** and **calibration**, no
 
 Ranked by how directly they move the weak sparse stats:
 
-### #1 — Count-aware loss (Poisson / negative-binomial)  ← *in progress*
+### #1 — Count-aware loss (Poisson / negative-binomial)  ← *done — A/B validated*
 
 All 12 targets are counts, but we train on MSE, which assumes Gaussian constant-variance
 error. That is exactly wrong for the sparse stats where R² is weakest: low counts have
@@ -135,6 +135,38 @@ predictions back to count scale before MAE/R². Unit-tested; A/B retrain to conf
 **Honest expectation:** Poisson/NB is the *correct* likelihood for counts, but sparse-event
 R² may stay low regardless — the signal is genuinely weak (near noise floor), not merely
 mis-specified. Worth trying because it's the right objective; not a guaranteed breakthrough.
+
+**A/B result (240p, same cohort/split/seed 42, only the loss differs; transformer):** the
+expectation held — a *targeted* win, not a breakthrough. Poisson lifted exactly the sparse
+stats and left the volume stats at noise:
+
+| target | MSE R² | Poisson R² | Δ |
+|---|---|---|---|
+| STL | +0.075 | +0.098 | **+0.024** |
+| BLK | +0.168 | +0.218 | **+0.050** |
+| OREB | +0.262 | +0.286 | **+0.024** |
+| TOV | +0.292 | +0.292 | ~0 |
+| FGM | +0.428 | +0.425 | −0.003 |
+| FGA | +0.550 | +0.547 | −0.004 |
+| 3PM | +0.306 | +0.305 | ~0 |
+| 3PA | +0.514 | +0.513 | ~0 |
+| FTM | +0.364 | +0.360 | −0.004 |
+| FTA | +0.379 | +0.376 | −0.004 |
+| DREB | +0.402 | +0.399 | −0.003 |
+| AST | +0.487 | +0.483 | −0.004 |
+| **mean** | **+0.352** | **+0.358** | **+0.006** |
+
+Mean R² +0.352 → +0.358 (LSTM +0.300 → +0.306). The gain is concentrated in the three sparse
+stats — **BLK +30% relative, STL +31%, OREB +9%** — while the nine volume stats moved ≤0.004
+(noise). MAE was flat (1.572 → 1.570): the improvement is explained *variance*, not absolute
+error. The tiny uniform −0.003/−0.004 dip on volume stats is the signature of Poisson's
+Var=Mean assumption being marginally off for high counts — exactly what negative-binomial
+(overdispersion) would recover, but it is negligible against the sparse-stat gains.
+
+**Verdict: #1 validated.** The count-aware likelihood is the right objective for the stats
+that were hitting a wall. `poisson` is now the recommended loss for count targets; the
+Poisson artifacts are what's live on the worker. Negative-binomial is the optional refinement
+if more headroom is wanted.
 
 ### #2 — Calibration shrinkage (post-hoc, no retrain)
 
