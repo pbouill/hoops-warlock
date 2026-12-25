@@ -26,7 +26,8 @@ to the digit), so R² is scored on the precise val slice the model early-stopped
 - **Roadmap status:** #1 count-aware loss → Poisson is the cohort default (sparse stats lifted:
   BLK +30%, STL +31% relative). #2 calibration shrinkage → **closed** (negative in-distribution
   *and* under shift — slope inverts to ~0.94 on the future window, but α=0.95 recovers only
-  +0.0015 R²). #4 temporal split → **done** (honest baseline above). #3 last-10 baseline → open.
+  +0.0015 R²). #4 temporal split → **done** (honest baseline above). #3 last-10 baseline →
+  **done** (transformer beats naive 12/12; LSTM below).
 
 ---
 
@@ -193,11 +194,27 @@ failure mode. But light shrinkage (α=0.95) recovers only **+0.0015 R²** (+0.29
 #2's hypothesis is directionally confirmed yet negligible in magnitude: calibration shrinkage is
 not a lever, in-distribution or under shift. Closed.
 
-### #3 — Last-10 baseline (validation)
+### #3 — Last-10 baseline  ← *done — transformer beats naive, LSTM doesn't*
 
-"Predict next game = player's recent average" — establishes whether the model beats a naive
-temporal predictor per stat. The R² eval already reports MAE/mean (league-mean baseline);
-this adds the stronger per-player recent-average baseline.
+**Baseline:** predict each window's target as the mean of that player's *preceding 10 games'*
+raw targets — pure recent form, no learning. Computed in pool order (per-player contiguous,
+date-sorted) then reordered by the same temporal argsort, so model and baseline land on identical
+val windows. On the future window (2025-04→2026-12) the naive bar is **high**: last-10 mean
+R² = **+0.2687** — recent form is genuinely predictive (player stats autocorrelate), strongest on
+volume stats (FGA +0.439, 3PA +0.427, AST +0.390), weakest on sparse events (STL +0.005, BLK +0.148).
+
+| | Mean R² | Δ vs last-10 | Wins |
+|---|---|---|---|
+| **Transformer** | +0.2926 | **+0.0239** | **12 / 12** |
+| **LSTM** | +0.2368 | **−0.0319** | 5 / 12 |
+
+**Verdict — the transformer earns its keep, the LSTM doesn't.** The transformer beats pure recent
+form on *all twelve* stats (consistently, not just on average: 3PM Δ+0.032, FTA Δ+0.029, FTM Δ+0.027,
+OREB Δ+0.021), so +0.2926 is real signal beyond "what did this player do lately" — which retires the
+old *"is the model worse than just predicting the mean?"* worry (it beats both the league mean *and*
+per-player recent form). The LSTM falls *below* the naive baseline on 7/12 stats — worst on AST
+(Δ−0.160), BLK (Δ−0.086), DREB (Δ−0.077), 3PA (Δ−0.058); its +0.2368 is mostly riding player averages.
+This sharpens "transformer > LSTM" from *relatively better* to *the only one adding signal*.
 
 ### #4 — Temporal-split evaluation  ← *done — honest forecast number*
 
