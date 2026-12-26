@@ -187,3 +187,6 @@ models/
 legacy_backup_*/
 model_metadata/
 training_metrics/
+
+# Generated analysis artifacts (public-repo hygiene)
+.feature_inventory.txt
