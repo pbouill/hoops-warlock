@@ -5,8 +5,9 @@ Fetches injury reports from NBA API or other sources.
 """
 
 import logging
+import re
 import requests
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, date
 from typing import Optional
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -47,33 +48,95 @@ def fetch_nba_injury_report() -> dict:
         return {}
 
 
+_MONTHS = {'jan': 1, 'feb': 2, 'mar': 3, 'apr': 4, 'may': 5, 'jun': 6,
+           'jul': 7, 'aug': 8, 'sep': 9, 'oct': 10, 'nov': 11, 'dec': 12}
+_MON_RE = (r"(January|February|March|April|May|June|July|August|September|"
+           r"October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Oct|Nov|Dec)")
+
+
+def parse_espn_return_date(*texts) -> Optional[str]:
+    """Best-effort expected return date (YYYY-MM-DD) from injury comment text.
+
+    Returns None when no explicit date is present -- callers should treat
+    Out + None as "still out" (conservative), which is correct for the
+    week-to-week / "extended period" cases that dominate short windows.
+    """
+    blob = " ".join(t for t in texts if t)
+    if not blob:
+        return None
+    m = re.search(
+        rf"(?:return(?:s|ing)?|back|out|sidelined|until|through|miss\w*|available)\s+"
+        rf"(?:the\s+)?{ _MON_RE }\.?\.?\s+(\d{{1,2}})", blob, re.I)
+    if not m:
+        return None
+    month = _MONTHS.get(m.group(1).lower()[:3])
+    day = int(m.group(2))
+    if not month or not 1 <= day <= 31:
+        return None
+    # Dec returns belong to the current (2026) year; Jan-Sep roll to 2027.
+    year = 2026 if month >= 10 else 2027
+    try:
+        return date(year, month, day).isoformat()
+    except ValueError:
+        return None
+
+
+def fetch_espn_injury_records(timeout: int = 15) -> list[dict]:
+    """Fetch + parse the live ESPN NBA injuries feed into flat records.
+
+    Real ESPN shape (NOT the sports/leagues/teams path the old parser used):
+      {"timestamp", "status", "season",
+       "injuries": [{"displayName": <team>, "injuries": [
+           {"athlete": {"displayName","firstName","lastName","id"},
+            "status": "Out"|"Day-To-Day", "type": {"description","abbreviation"},
+            "date": <iso>, "longComment": ..., "shortComment": ...}]}]}
+    """
+    try:
+        response = requests.get(ESPN_INJURIES_URL, timeout=timeout)
+        response.raise_for_status()
+        data = response.json()
+    except Exception as e:
+        logger.error(f'Failed to fetch ESPN injury feed: {e}')
+        return []
+
+    records = []
+    for team in data.get('injuries', []):
+        team_name = team.get('displayName', '')
+        for e in team.get('injuries', []):
+            ath = e.get('athlete') or {}
+            typ = e.get('type') or {}
+            records.append({
+                'athlete_id': ath.get('id'),
+                'display_name': ath.get('displayName', ''),
+                'first_name': ath.get('firstName', ''),
+                'last_name': ath.get('lastName', ''),
+                'team': team_name,
+                'status': e.get('status', ''),
+                'status_abbr': typ.get('abbreviation', ''),
+                'injury_type': typ.get('description', ''),
+                'date': e.get('date', ''),
+                'long_comment': e.get('longComment', ''),
+                'short_comment': e.get('shortComment', ''),
+            })
+    logger.info(f'Fetched {len(records)} ESPN injury records')
+    return records
+
+
 def fetch_espn_injury_report() -> dict:
     """
     Fetch injury report from ESPN API.
-    Returns: {player_name: {'status': str, 'injury': str, 'return_date': str}}
+    Returns: {player_name: {'status': str, 'injury': str, 'return_date': str, 'team': str}}
     """
-    try:
-        response = requests.get(ESPN_INJURIES_URL, timeout=10)
-        response.raise_for_status()
-        
-        data = response.json()
-        
-        injuries = {}
-        for team in data.get('sports', [{}])[0].get('leagues', [{}])[0].get('teams', []):
-            for injury in team.get('injuries', []):
-                player_name = injury.get('athlete', {}).get('displayName', '')
-                injuries[player_name] = {
-                    'status': injury.get('status', 'Unknown'),
-                    'injury': injury.get('injury', ''),
-                    'return_date': injury.get('returnDate', ''),
-                }
-        
-        logger.info(f'Fetched {len(injuries)} injury reports from ESPN API')
-        return injuries
-        
-    except Exception as e:
-        logger.error(f'Failed to fetch ESPN injury report: {e}')
-        return {}
+    injuries = {}
+    for r in fetch_espn_injury_records():
+        injuries[r['display_name']] = {
+            'status': r['status'],
+            'injury': r['injury_type'],
+            'return_date': parse_espn_return_date(r['long_comment'], r['short_comment']),
+            'team': r['team'],
+        }
+    logger.info(f'Fetched {len(injuries)} injury reports from ESPN API')
+    return injuries
 
 
 def get_injury_status(player_name: str) -> Optional[dict]:
