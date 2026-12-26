@@ -75,12 +75,37 @@ class RosterStructure:
 
 
 @dataclass(frozen=True)
+class Team:
+    """One league team. `record` is (wins, losses, ties) — a standings snapshot."""
+
+    name: str
+    rank: int
+    record: tuple[int, int, int]
+
+
+@dataclass(frozen=True)
+class Matchup:
+    """One weekly head-to-head fixture: `team_a` vs `team_b` in `week`."""
+
+    week: int
+    team_a: str
+    team_b: str
+
+
+@dataclass(frozen=True)
 class LeagueConfig:
     scoring: ScoringFormat
     moves_per_week: int
     structure: RosterStructure
     players: tuple[Player, ...]
     source: Path
+    # --- League-state snapshot (optional; gitignored local config only) --------
+    # Transient league-wide data, NOT engine-validated. A stopgap until the Yahoo
+    # API populates the db; these sections then migrate out of YAML. Absent in the
+    # example schema -> empty defaults, so load() stays backward compatible.
+    my_team: str = ""
+    teams: tuple[Team, ...] = ()
+    schedule: tuple[Matchup, ...] = ()
 
     @property
     def active_players(self) -> tuple[Player, ...]:
@@ -98,6 +123,21 @@ class LeagueConfig:
     @property
     def il(self) -> tuple[Player, ...]:
         return tuple(p for p in self.players if p.group == "il")
+
+    def opponent_for_week(self, week: int) -> str | None:
+        """Name of `my_team`'s opponent in `week`, or None if not scheduled."""
+        for m in self.schedule:
+            if m.week != week:
+                continue
+            if m.team_a == self.my_team:
+                return m.team_b
+            if m.team_b == self.my_team:
+                return m.team_a
+        return None
+
+    def team(self, name: str) -> Team | None:
+        """Look up a league team by name (None if absent)."""
+        return next((t for t in self.teams if t.name == name), None)
 
 
 def _resolve_path(path: str | os.PathLike | None) -> Path:
@@ -150,12 +190,33 @@ def load(path: str | os.PathLike | None = None, *, validate: bool = True) -> Lea
         for p in (rs.get("players") or [])
     )
 
+    # Optional league-state snapshot (gitignored local config only). Absent in the
+    # example schema -> empty defaults. Transient data, not engine-validated.
+    my_team = str(raw.get("my_team") or "")
+    teams_list: list[Team] = []
+    for t in (raw.get("teams") or []):
+        r = (list(t.get("record") or []) + [0, 0, 0])[:3]
+        teams_list.append(Team(
+            name=t["name"],
+            rank=int(t.get("rank", 0)),
+            record=(int(r[0]), int(r[1]), int(r[2])),
+        ))
+    teams = tuple(teams_list)
+    schedule = tuple(
+        Matchup(week=int(w.get("week", 0)), team_a=mu[0], team_b=mu[1])
+        for w in (raw.get("schedule") or [])
+        for mu in (w.get("matchups") or [])
+    )
+
     cfg = LeagueConfig(
         scoring=scoring,
         moves_per_week=moves_per_week,
         structure=structure,
         players=players,
         source=src,
+        my_team=my_team,
+        teams=teams,
+        schedule=schedule,
     )
     if validate:
         _validate_against_engine(cfg)

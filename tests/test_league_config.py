@@ -116,3 +116,50 @@ def test_drift_guard_accepts_engine_consistent():
     assert len(cfg.structure.starter_slots) == roster.N_STARTERS
     assert cfg.structure.bench_slots == roster.N_BENCH
     assert cfg.structure.il_slots == len(roster.IL_SLOTS)
+
+
+def test_example_has_empty_league_state():
+    # league-state (my_team/teams/schedule) is optional; the committed example
+    # carries none, so it must load with empty defaults (backward compatible).
+    cfg = lc.load(lc._EXAMPLE)
+    assert cfg.my_team == ""
+    assert cfg.teams == ()
+    assert cfg.schedule == ()
+    assert cfg.opponent_for_week(9) is None
+
+
+def test_league_state_parsing_and_lookup(tmp_path: Path):
+    p = tmp_path / "league.yaml"
+    p.write_text(
+        textwrap.dedent(
+            """
+            league:
+              moves_per_week: 4
+            roster:
+              starter_slots: [PG, SG, G, SF, PF, F, C, UTIL, UTIL, UTIL]
+              bench_slots: 4
+              il_slots: 2
+              players: []
+            my_team: "Team A"
+            teams:
+              - {name: "Team A", rank: 1, record: [5, 2, 1]}
+              - {name: "Team B", rank: 2, record: [3, 4, 1]}
+            schedule:
+              - week: 9
+                matchups:
+                  - ["Team A", "Team B"]
+                  - ["Team C", "Team D"]
+            """
+        )
+    )
+    cfg = lc.load(p)
+    assert cfg.my_team == "Team A"
+    assert len(cfg.teams) == 2
+    a = cfg.team("Team A")
+    assert a is not None and a.rank == 1 and a.record == (5, 2, 1)
+    assert cfg.team("Missing") is None
+    assert len(cfg.schedule) == 2
+    assert cfg.schedule[0].week == 9 and cfg.schedule[0].team_a == "Team A"
+    # opponent lookup resolves my_team's fixture; unknown week -> None
+    assert cfg.opponent_for_week(9) == "Team B"
+    assert cfg.opponent_for_week(10) is None

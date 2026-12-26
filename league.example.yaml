@@ -50,3 +50,18 @@ roster:
   bench_slots: 4
   il_slots: 2
   players: []                          # <-- fill in league.local.yaml; kept out of the public repo
+
+# --- Optional: league-state snapshot (gitignored local config only) -----------
+# Transient league-wide data — a stopgap until the Yahoo API populates the db,
+# at which point these sections migrate to db tables and leave the YAML. Absent
+# here -> load() yields empty defaults (my_team="", teams=(), schedule=()).
+# Not engine-validated (it's data, not scoring rules). Generic shape below:
+#
+# my_team: "Your Team Name"            # which team in `schedule` is yours
+# teams:                               # standings snapshot: rank, [W, L, T]
+#   - {name: "Team A", rank: 1, record: [5, 2, 1]}
+#   - {name: "Team B", rank: 2, record: [3, 4, 1]}
+# schedule:                            # weekly H2H fixtures (pairings only)
+#   - week: 9
+#     matchups:
+#       - ["Team A", "Team B"]
