@@ -129,6 +129,23 @@ class BaseFeatureSet:
         self._df = df
         self.types = self._classify(df)
         self.vocabs = self._build_vocabs(df)
+        # Projections are fully determined by df at construction and are called
+        # per-player (the pooler and ProjectionContext call for_torch on every
+        # player). Cache them so those calls are O(1) instead of re-inspecting the
+        # frame, and so a long-lived context can release the frame via
+        # discard_frame() once vocabs/types/projections are extracted.
+        self._torch_proj = self._compute_torch(df)
+        self._rf_proj = self._compute_rf(df)
+
+    def discard_frame(self) -> None:
+        """Release the retained frame (``_df``).
+
+        Safe once construction is complete: ``types``, ``vocabs`` and the cached
+        projections no longer reference it. Long-lived contexts (ProjectionContext's
+        cohort base) call this to free a multi-GB frame while keeping cohort-wide
+        vocab consistency; ``for_torch``/``for_rf`` serve from cache afterward.
+        """
+        self._df = None
 
     # ------------------------------------------------------------------
     # Type inference
@@ -217,7 +234,9 @@ class BaseFeatureSet:
         is not leakage/target-excluded, and its dtype passes the legacy numeric
         filter. Output column order matches ``df`` column order.
         """
-        df = self._df
+        return self._rf_proj
+
+    def _compute_rf(self, df: pd.DataFrame) -> list:
         return [
             c for c in df.columns
             if self.types.get(c) in _RF_KEEP_TYPES
@@ -250,7 +269,9 @@ class BaseFeatureSet:
           - The same :data:`_RF_EXCLUDED` leakage/target exclusions apply to BOTH
             lists. INVARIANT: no column here may appear in ``_RF_EXCLUDED``.
         """
-        df = self._df
+        return self._torch_proj
+
+    def _compute_torch(self, df: pd.DataFrame) -> tuple[list[str], list[str]]:
         numeric_cols: list[str] = []
         embedding_cols: list[str] = []
         for col in df.columns:

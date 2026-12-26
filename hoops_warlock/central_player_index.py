@@ -77,7 +77,7 @@ class CentralPlayerIndex:
             logger.error(f"Failed to load roster mapping: {e}")
             return {}
     
-    def load_kaggle_data_in_memory(self, filename: str) -> pd.DataFrame:
+    def load_kaggle_data_in_memory(self, filename: str, usecols=None) -> pd.DataFrame:
         """
         Download Kaggle data directly into memory using kagglehub.
         
@@ -93,8 +93,14 @@ class CentralPlayerIndex:
         Raises:
             Exception: If download fails or file not found
         """
-        # Check cache first
-        cache_key = filename
+        # Check cache first. A usecols variant gets a distinct string key (hashed
+        # column set) so the slim inference slice never collides with the full frame.
+        if usecols:
+            import hashlib
+            _sig = hashlib.md5(",".join(sorted(usecols)).encode()).hexdigest()[:8]
+            cache_key = f"{filename}::usecols{_sig}"
+        else:
+            cache_key = filename
         if cache_key in self._kaggle_data_cache:
             logger.debug(f"Using cached {filename}")
             return self._kaggle_data_cache[cache_key].copy()
@@ -115,7 +121,7 @@ class CentralPlayerIndex:
             if not csv_path.exists():
                 raise FileNotFoundError(f"{filename} not found in dataset at {dataset_path}")
             
-            df = pd.read_csv(csv_path, low_memory=False)
+            df = pd.read_csv(csv_path, low_memory=False, usecols=usecols)
             
             # Cache in memory
             self._kaggle_data_cache[cache_key] = df.copy()
