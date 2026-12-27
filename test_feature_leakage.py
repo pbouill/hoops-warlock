@@ -42,11 +42,12 @@ CUTOFF = pd.Timestamp('2024-01-15')
 
 @pytest.fixture(autouse=True)
 def _no_db(monkeypatch):
-    """engineer_features queries app.db for positions/team coords; stub them
-    out so the test is CI-safe (no app.db required). Neither affects leakage:
-    they only feed position fallback and legacy coords."""
+    """engineer_features queries app.db for positions/team coords/height-weight;
+    stub them out so the test is CI-safe (no app.db required). None affect
+    leakage: they only feed position fallback, legacy coords, and top-n context."""
     monkeypatch.setattr(fe, '_get_player_positions', lambda db_path='app.db': {})
     monkeypatch.setattr(fe, '_get_team_coords', lambda db_path='app.db': {})
+    monkeypatch.setattr(fe, '_get_player_height_weights', lambda db_path='app.db': {})
 
 
 def _make_synthetic_frame() -> pd.DataFrame:
