@@ -24,6 +24,11 @@ import sqlite3
 from dataclasses import dataclass
 from datetime import date, datetime
 
+# Team identity lives in one place now (hoops_warlock.teams). Re-exported here
+# because the injury feed is the main consumer and existing callers import it
+# from this module.
+from hoops_warlock.teams import NICKNAME2ABBREV, espn_team_to_abbrev  # noqa: F401
+
 # status strings (lower-cased) -> bucket
 _OUT = {"out"}
 _LIMITED = {
@@ -118,28 +123,6 @@ def merge_reports(*layers: dict[str, InjuryReport]) -> dict[str, InjuryReport]:
 # ---------------------------------------------------------------------------
 # Live ESPN feed -> roster availability
 # ---------------------------------------------------------------------------
-
-NICKNAME2ABBREV = {
-    "Hawks": "ATL", "Celtics": "BOS", "Nets": "BKN", "Hornets": "CHA", "Bulls": "CHI",
-    "Cavaliers": "CLE", "Mavericks": "DAL", "Nuggets": "DEN", "Pistons": "DET",
-    "Warriors": "GSW", "Rockets": "HOU", "Pacers": "IND", "Clippers": "LAC",
-    "Lakers": "LAL", "Grizzlies": "MEM", "Heat": "MIA", "Bucks": "MIL",
-    "Timberwolves": "MIN", "Pelicans": "NOP", "Knicks": "NYK", "Thunder": "OKC",
-    "Magic": "ORL", "76ers": "PHI", "Suns": "PHX", "Trail Blazers": "POR",
-    "Blazers": "POR", "Kings": "SAC", "Spurs": "SAS", "Raptors": "TOR",
-    "Jazz": "UTA", "Wizards": "WAS",
-}
-
-
-def espn_team_to_abbrev(display_name: str) -> str | None:
-    """Map an ESPN team displayName ('Phoenix Suns') to our abbrev ('PHX')."""
-    dn = (display_name or "").strip().lower()
-    if not dn:
-        return None
-    for nick in sorted(NICKNAME2ABBREV, key=len, reverse=True):  # longest first
-        if dn.endswith(nick.lower()):
-            return NICKNAME2ABBREV[nick]
-    return None
 
 
 def reports_from_espn(roster, records=None) -> dict[str, InjuryReport]:

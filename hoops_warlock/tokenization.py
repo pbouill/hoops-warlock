@@ -9,6 +9,8 @@ from typing import Dict, List, Optional, Set, Tuple
 from collections import defaultdict
 from pathlib import Path
 
+from hoops_warlock import teams
+
 logger = logging.getLogger(__name__)
 
 
@@ -220,14 +222,10 @@ class FeatureTokenizer:
         self.team_tokenizer.add_token("<PAD>")
         self.team_tokenizer.add_token("<UNK>")
         
-        # Add common teams
-        nba_teams = [
-            'ATL', 'BOS', 'BKN', 'CHA', 'CHI', 'CHO', 'CLE', 'DAL', 'DEN', 'DET',
-            'GSW', 'HOU', 'IND', 'LAC', 'LAL', 'MEM', 'MIA', 'MIL', 'MIN', 'NOP',
-            'NYK', 'OKC', 'ORL', 'PHI', 'PHX', 'POR', 'SAC', 'SAS', 'TOR', 'UTA', 'WAS'
-        ]
-        
-        for team in nba_teams:
+        # Add common teams. Frozen vocab (hoops_warlock.teams): team token ids
+        # are positional, so this list must not change -- including the legacy
+        # 'CHO' entry, which would renumber every later team if dropped.
+        for team in teams.FROZEN_TEAM_VOCAB:
             self.team_tokenizer.add_team(team)
         
         # Add positions
