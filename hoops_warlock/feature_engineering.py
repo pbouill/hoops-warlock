@@ -2,8 +2,8 @@
 """
 Shared feature engineering for hoops-warlock models.
 
-This module provides the canonical feature engineering logic used by both
-production training (batch_train.py) and benchmarking (benchmark_transformer_vs_rf.py).
+This module provides the canonical feature engineering logic used by the
+training/eval harness (`train_player.py`, `remote_training.py`).
 
 Features:
 - Target statistics (13 stats)

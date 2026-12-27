@@ -175,34 +175,6 @@ def is_player_active(player_name: str) -> bool:
     return status not in out_statuses
 
 
-def get_active_rosters_with_injuries(game_date: str, season: int) -> dict:
-    """
-    Get active rosters for a game, accounting for injuries.
-    Returns: {team_abbr: [player_slug, ...]}
-    """
-    from hoops_warlock.team_roster import TEAM_MAPPING
-    
-    # Fetch injury reports
-    nba_injuries = fetch_nba_injury_report()
-    espn_injuries = fetch_espn_injury_report()
-    
-    # Build rosters
-    rosters = {}
-    
-    for player_slug, team in TEAM_MAPPING.items():
-        # Check if player is injured
-        # This is simplified - would need proper player name to slug mapping
-        is_active = True  # Placeholder
-        
-        if is_active:
-            if team not in rosters:
-                rosters[team] = []
-            rosters[team].append(player_slug)
-    
-    logger.info(f'Built rosters for {len(rosters)} teams (injury-adjusted)')
-    return rosters
-
-
 if __name__ == '__main__':
     logging.basicConfig(level=logging.INFO)
     
@@ -226,8 +198,3 @@ if __name__ == '__main__':
         print(f'Status: {status}')
     else:
         print('No injury found')
-    
-    # Test active roster
-    print('\nBuilding injury-adjusted rosters...')
-    rosters = get_active_rosters_with_injuries('2024-11-15', 2024)
-    print(f'Built rosters for {len(rosters)} teams')

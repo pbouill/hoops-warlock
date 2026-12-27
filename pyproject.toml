@@ -57,6 +57,11 @@ cuda = [
 dev = [
     "pytest>=8.0.0",
     "ruff>=0.3.0",
+    "types-requests>=2.32.0.20250306",
+    "types-Authlib>=1.4.0.20241230",
+    "ipykernel>=6.29.5",
+    "nbstripout>=0.8.1",
+    "ngrok>=1.4.0",
 ]
 
 [project.urls]
