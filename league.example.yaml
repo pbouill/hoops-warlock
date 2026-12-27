@@ -1,0 +1,67 @@
+# League configuration — SCHEMA TEMPLATE (committed, generic).
+#
+# Copy this file to `league.local.yaml` (gitignored) and fill in your league's
+# roster. The local file holds personal/specific data and never enters version
+# control; this template documents the schema with a standard format + empty roster.
+#
+# Load it with:  from hoops_warlock import league_config;  cfg = league_config.load()
+# Resolution:    explicit path > $LEAGUE_CONFIG > league.local.yaml > this file.
+#
+# The scoring engine (league_scoring.py / roster.py) is the source of truth for
+# what the harness supports; `load()` drift-guards these declarations against it,
+# so a mismatch fails fast rather than diverging silently.
+
+league:
+  format: head_to_head                 # weekly head-to-head, more categories wins
+  categories:                          # the 10 scored categories (engine order)
+    - pts
+    - reb
+    - ast
+    - stl
+    - blk
+    - 3pm
+    - td
+    - tov
+    - fg_pct
+    - ft_pct
+  inverted:                            # lower weekly total wins
+    - tov
+  rate_categories:                     # team-level Σmakes/Σattempts (not player averages)
+    - fg_pct
+    - ft_pct
+  week_points:                         # standings points for a tied/won week
+    win: 2
+    tie: 1
+    loss: 0
+  moves_per_week: 4                    # waiver add/drop budget
+
+roster:
+  starter_slots:                       # declarative; engine's roster.STARTER_SLOTS is authoritative
+    - PG
+    - SG
+    - G
+    - SF
+    - PF
+    - F
+    - C
+    - UTIL
+    - UTIL
+    - UTIL
+  bench_slots: 4
+  il_slots: 2
+  players: []                          # <-- fill in league.local.yaml; kept out of the public repo
+
+# --- Optional: league-state snapshot (gitignored local config only) -----------
+# Transient league-wide data — a stopgap until the Yahoo API populates the db,
+# at which point these sections migrate to db tables and leave the YAML. Absent
+# here -> load() yields empty defaults (my_team="", teams=(), schedule=()).
+# Not engine-validated (it's data, not scoring rules). Generic shape below:
+#
+# my_team: "Your Team Name"            # which team in `schedule` is yours
+# teams:                               # standings snapshot: rank, [W, L, T]
+#   - {name: "Team A", rank: 1, record: [5, 2, 1]}
+#   - {name: "Team B", rank: 2, record: [3, 4, 1]}
+# schedule:                            # weekly H2H fixtures (pairings only)
+#   - week: 9
+#     matchups:
+#       - ["Team A", "Team B"]

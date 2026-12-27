@@ -149,16 +149,34 @@ df = create_sample_dataset()
 df.to_csv('player_data.csv', index=False)
 ```
 
-## Fantasy Scoring
+## League Scoring — 10-Category Head-to-Head
 
-The model calculates fantasy points using standard scoring:
+Our league is **10-category head-to-head**, scored weekly: each week you face an
+opponent; for each category the side with the better total wins that category, and
+whoever wins the most categories takes the week. A category tie is **no win for
+either side**. There is **no single weighted "fantasy points" score** — the
+objective is category wins in the matchup.
 
-- **Points**: 1 point per point
-- **Rebounds**: 1.2 points per rebound
-- **Assists**: 1.5 points per assist
-- **Steals**: 3 points per steal
-- **Blocks**: 3 points per block
-- **Turnovers**: -1 point per turnover
+The 10 categories (authoritative config: `hoops_warlock/league_matchup_predictor.py`
+→ `LeagueConfig.categories`):
+
+| Category | Aggregation | Wins by | Notes |
+|---|---|---|---|
+| `pts` | sum | higher | = 2·FGM + 3PM + FTM |
+| `reb` | sum | higher | = OREB + DREB |
+| `ast` | sum | higher | |
+| `stl` | sum | higher | |
+| `blk` | sum | higher | |
+| `3pm` | sum | higher | |
+| `td` | sum | higher | triple-doubles — games with ≥10 in three of {pts, reb, ast, stl, blk}; **derived** from raw stats, not a model target |
+| `tov` | sum | **lower** | the one inverted category — fewer turnovers wins |
+| `fg_pct` | **ΣFGM / ΣFGA** | higher | rate — team total is makes/attempts across the lineup, *not* the mean of per-game percentages |
+| `ft_pct` | **ΣFTM / ΣFTA** | higher | rate — same |
+
+> **Historical note:** an earlier revision of this README documented a weighted
+> fantasy-points scalar (PTS×1 + REB×1.2 + AST×1.5 + STL×3 + BLK×3 − TOV). That was
+> a generic single-value simplification for early per-player model evaluation, **not**
+> our league format. Any backtest/optimizer must target the 10-category H2H above.
 
 ## Feature Engineering
 

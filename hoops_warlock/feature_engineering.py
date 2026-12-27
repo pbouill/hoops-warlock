@@ -166,6 +166,40 @@ def _get_player_positions(db_path: str = 'app.db') -> dict:
     return positions
 
 
+def _get_player_height_weights(db_path: str = 'app.db') -> dict:
+    """
+    Load player height/weight mapping from database.
+
+    Returns:
+        Dict mapping personId (str) to (height_inches, weight_lbs). Players with
+        no physical attributes recorded are omitted; callers treat a missing key
+        as 0 (same convention as the position fallback).
+    """
+    conn = sqlite3.connect(db_path)
+    cursor = conn.cursor()
+    hw: dict = {}
+    # nba_players first (broader coverage), players table as fallback.
+    cursor.execute("""
+        SELECT kaggle_player_id, height_inches, weight_lbs FROM nba_players
+        WHERE kaggle_player_id IS NOT NULL
+    """)
+    for row in cursor.fetchall():
+        pid = str(row[0]).replace('.0', '') if row[0] else None
+        if pid:
+            hw[pid] = (row[1], row[2])
+    cursor.execute("""
+        SELECT kaggle_person_id, height_inches, weight_lbs FROM players
+        WHERE kaggle_person_id IS NOT NULL
+    """)
+    for row in cursor.fetchall():
+        pid = str(row[0]).replace('.0', '') if row[0] else None
+        if pid and pid not in hw:
+            hw[pid] = (row[1], row[2])
+    conn.close()
+    logger.debug(f"Loaded height/weight mapping with {len(hw)} entries")
+    return hw
+
+
 def _get_team_coords(db_path: str = 'app.db') -> dict:
     """
     Load team coordinates and elevation from database.
@@ -474,6 +508,7 @@ def compute_topn_context(
     injury_filter: bool = False,
     player_positions: Optional[dict] = None,
     player_demographics: Optional[dict] = None,
+    player_height_weights: Optional[dict] = None,
     team_index: "dict | None" = None,
 ) -> Dict[str, float]:
     """
@@ -505,6 +540,8 @@ def compute_topn_context(
     """
     if player_positions is None:
         player_positions = {}
+    if player_height_weights is None:
+        player_height_weights = {}
 
     # Position one-hot encoding (NONE removed — raw id dropped, position one-hot kept)
     position_onehot = ['PG', 'SG', 'SF', 'PF', 'C']
@@ -512,13 +549,17 @@ def compute_topn_context(
     # Basic stats (including plus/minus)
     basic_stats = ['mp', 'pts', 'ast', 'blk', 'stl', 'tov', 'pf', 'oreb', 'dreb', 'plus_minus']
 
-    # Build feature template (no raw id — noise for per-player models)
+    # Build feature template (no raw id — noise for per-player models). height/weight
+    # are static per player but vary across the top-n slots and games (different
+    # players selected each game), so they are valid game-varying features.
     feature_template = {}
     for i in range(top_n):
         for pos in position_onehot:
             feature_template[f'top{top_n}_{i}_pos_{pos.lower()}'] = 0
         for stat in basic_stats:
             feature_template[f'top{top_n}_{i}_{stat}'] = 0
+        feature_template[f'top{top_n}_{i}_height'] = 0
+        feature_template[f'top{top_n}_{i}_weight'] = 0
 
     if not team_name or pd.isna(game_date):
         return feature_template
@@ -593,16 +634,21 @@ def compute_topn_context(
         
         # Position tokenization
         pos_raw = player_recent.iloc[0].get('startingPosition', '')
+        pid_str = str(pid).replace('.0', '')
         if pd.isna(pos_raw) or pos_raw == '':
-            pid_str = str(pid).replace('.0', '')
             pos_token = player_positions.get(pid_str, 0)
         else:
             pos_token = POSITION_MAP.get(str(pos_raw).upper(), 0)
-        
+
         # Convert position token to one-hot
         pos_map = {1: 'PG', 2: 'SG', 3: 'SF', 4: 'PF', 5: 'C', 0: 'NONE'}
         pos_label = pos_map.get(pos_token, 'NONE')
-        
+
+        # Height/weight (static per player; missing -> 0, same convention as position)
+        hw = player_height_weights.get(pid_str)
+        height_in = float(hw[0]) if hw and hw[0] is not None else 0.0
+        weight_lbs = float(hw[1]) if hw and hw[1] is not None else 0.0
+
         player_features.append({
             '_pid': pid,  # tie-breaker for deterministic sort; NOT emitted
             'pos_label': pos_label,
@@ -615,7 +661,9 @@ def compute_topn_context(
             'pf': avg_pf,
             'oreb': avg_oreb,
             'dreb': avg_dreb,
-            'plus_minus': avg_plus_minus
+            'plus_minus': avg_plus_minus,
+            'height': height_in,
+            'weight': weight_lbs
         })
 
     # Sort by minutes and take top N
@@ -646,6 +694,8 @@ def compute_topn_context(
             result[f'top{top_n}_{i}_oreb'] = p['oreb']
             result[f'top{top_n}_{i}_dreb'] = p['dreb']
             result[f'top{top_n}_{i}_plus_minus'] = p['plus_minus']
+            result[f'top{top_n}_{i}_height'] = p['height']
+            result[f'top{top_n}_{i}_weight'] = p['weight']
     
     return result
 
@@ -1151,6 +1201,9 @@ def engineer_features(
     # Load player positions for top-n context
     player_positions = _get_player_positions()
     
+    # Load player height/weight for top-n context (personId -> (height_inches, weight_lbs))
+    player_height_weights = _get_player_height_weights()
+    
     # Player demographics (age/experience) loading is deferred to the
     # generalized-model pipeline: load_player_demographics() is inherently
     # per-slug (queries app.db `players` by player_slug) and there is no bulk
@@ -1358,6 +1411,7 @@ def engineer_features(
                 injury_filter=injury_filter,
                 player_positions=player_positions,
                 player_demographics=player_demographics,
+                player_height_weights=player_height_weights,
                 team_index=team_index
             )
 
@@ -1372,6 +1426,7 @@ def engineer_features(
                 injury_filter=injury_filter,
                 player_positions=player_positions,
                 player_demographics=player_demographics,
+                player_height_weights=player_height_weights,
                 team_index=team_index
             )
 

@@ -187,3 +187,12 @@ models/
 legacy_backup_*/
 model_metadata/
 training_metrics/
+
+# Generated analysis artifacts (public-repo hygiene)
+.feature_inventory.txt
+
+# Personal exploration notebooks (local data; keep out of the public repo)
+test/notebooks/agent.ipynb
+
+# Local league config (personal roster/scoring data; schema in league.example.yaml)
+league.local.yaml

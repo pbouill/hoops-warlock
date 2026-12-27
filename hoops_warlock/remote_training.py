@@ -297,6 +297,65 @@ def sequence_arrays_from_games(games_df, base=None) -> dict[str, Any]:
     }
 
 
+def _context_block(
+    slug: str,
+    df,
+    count: int,
+    demographics: dict[str, dict],
+    player_vocab: dict[str, int],
+    position_vocab: dict[str, int],
+    age_bin_width: int,
+    exp_bin_width: int,
+) -> np.ndarray:
+    """Per-window context channels for one player's ``count`` windows.
+
+    Returns an ``(count, 6)`` int64 block -- ``[player_id, position, age_bucket,
+    exp_bucket, height_bin, weight_bin]`` -- anchored at each window's TARGET game
+    date. Leakage-safe: age/experience come from :func:`_age_experience_at` as of
+    the target date (never future information); height/weight are static per player
+    so they broadcast to constant channels (0 = unknown), bucketed to match the
+    age/exp convention. Shared by the in-memory and streaming pooling paths so the
+    context contract has ONE canonical definition.
+    """
+    import pandas as pd  # lazy: dispatcher-side only
+
+    from .player_demographics import _age_experience_at
+
+    demo = demographics.get(slug) or {}
+    target_dates = pd.to_datetime(
+        df["date"].iloc[SEQUENCE_LENGTH:SEQUENCE_LENGTH + count]
+    )
+    age_exp = [
+        _age_experience_at(
+            demo.get("birth_date"), demo.get("draft_year"),
+            demo.get("kaggle_data_start_date"), dt,
+        )
+        for dt in target_dates
+    ]
+    pid = player_vocab.get(slug, 0)
+    pos_id = position_vocab.get(demo.get("position"), 0)
+    age_ids = np.array(
+        [0 if a <= 0 else min(int(a // age_bin_width), 30) for a, _ in age_exp],
+        dtype=np.int64,
+    )
+    exp_ids = np.array(
+        [0 if e < 0 else min(int(e // exp_bin_width), 25) for _, e in age_exp],
+        dtype=np.int64,
+    )
+    h_in = demo.get("height_inches")
+    w_lbs = demo.get("weight_lbs")
+    height_id = 0 if h_in is None else min(int(h_in) // 2, 45)
+    weight_id = 0 if w_lbs is None else min(int(w_lbs) // 10, 35)
+    return np.stack([
+        np.full(count, pid, dtype=np.int64),
+        np.full(count, pos_id, dtype=np.int64),
+        age_ids,
+        exp_ids,
+        np.full(count, height_id, dtype=np.int64),
+        np.full(count, weight_id, dtype=np.int64),
+    ], axis=-1)  # (count, 6)
+
+
 def generalized_arrays_from_cohort(
     cohort_frames: list[tuple[str, Any]],
     demographics: dict[str, dict],
@@ -341,8 +400,8 @@ def generalized_arrays_from_cohort(
         A :func:`train_job`-compatible payload dict.
     """
     import pandas as pd  # lazy: dispatcher-side only; the worker stays torch+numpy
+
     from .feature_registry import BaseFeatureSet
-    from .player_demographics import _age_experience_at
 
     if not cohort_frames:
         raise ValueError("generalized cohort is empty")
@@ -382,7 +441,7 @@ def generalized_arrays_from_cohort(
     sequences = np.empty((n_windows, SEQUENCE_LENGTH, len(numeric_cols)), dtype=np.float32)
     cat_base = np.empty((n_windows, SEQUENCE_LENGTH, len(embedding_cols)), dtype=np.int64)
     targets = np.empty((n_windows, len(TARGETS)), dtype=np.float32)
-    ctx = np.empty((n_windows, 4), dtype=np.int64)
+    ctx = np.empty((n_windows, 6), dtype=np.int64)
 
     offset = 0
     for slug, df in cohort_frames:
@@ -393,33 +452,8 @@ def generalized_arrays_from_cohort(
         count = len(arrays["sequences"])
 
         # Per-window context anchored at each window's TARGET game date.
-        demo = demographics.get(slug) or {}
-        target_dates = pd.to_datetime(
-            df["date"].iloc[SEQUENCE_LENGTH:SEQUENCE_LENGTH + count]
-        )
-        age_exp = [
-            _age_experience_at(
-                demo.get("birth_date"), demo.get("draft_year"),
-                demo.get("kaggle_data_start_date"), dt,
-            )
-            for dt in target_dates
-        ]
-        pid = player_vocab.get(slug, 0)
-        pos_id = position_vocab.get(demo.get("position"), 0)
-        age_ids = np.array(
-            [0 if a <= 0 else min(int(a // age_bin_width), 30) for a, _ in age_exp],
-            dtype=np.int64,
-        )
-        exp_ids = np.array(
-            [0 if e < 0 else min(int(e // exp_bin_width), 25) for _, e in age_exp],
-            dtype=np.int64,
-        )
-        ctx_i = np.stack([
-            np.full(count, pid, dtype=np.int64),
-            np.full(count, pos_id, dtype=np.int64),
-            age_ids,
-            exp_ids,
-        ], axis=-1)  # (count, 4)
+        ctx_i = _context_block(slug, df, count, demographics, player_vocab,
+                               position_vocab, age_bin_width, exp_bin_width)
 
         sequences[offset:offset + count] = arrays["sequences"]
         cat_base[offset:offset + count] = arrays["cat_sequences"]
@@ -428,14 +462,15 @@ def generalized_arrays_from_cohort(
         offset += count
 
     # Broadcast the per-window context across the sequence, then append it to the
-    # base categorical channels -> (N, seq_len, n_base_cat + 4).
+    # base categorical channels -> (N, seq_len, n_base_cat + 6).
     ctx_bcast = np.repeat(ctx[:, None, :], SEQUENCE_LENGTH, axis=1)
     cat_sequences = np.concatenate([cat_base, ctx_bcast], axis=-1).astype(np.int64)
 
-    # cat_vocabs: base channels (cohort vocab) + the 4 context channels. Age ids
-    # are capped at 30 (vocab 31), experience at 25 (vocab 26); id 0 = unknown.
+    # cat_vocabs: base channels (cohort vocab) + the 6 context channels. Age ids
+    # are capped at 30 (vocab 31), experience at 25 (vocab 26), height at 45
+    # (vocab 46, 2-inch bins), weight at 35 (vocab 36, 10-lb bins); id 0 = unknown.
     cat_vocabs = [len(base.vocabs.get(col, {})) + 1 for col in embedding_cols]
-    cat_vocabs += [len(player_vocab) + 1, len(position_vocab) + 1, 31, 26]
+    cat_vocabs += [len(player_vocab) + 1, len(position_vocab) + 1, 31, 26, 46, 36]
 
     payload: dict[str, Any] = {
         "sequences": sequences,
@@ -446,7 +481,157 @@ def generalized_arrays_from_cohort(
         "player": f"cohort[{len(cohort_frames) - len(skipped)}]",
         "embedding_cols": embedding_cols,
         "numeric_cols": numeric_cols,
-        "context_cols": ["player_id", "position", "age_bucket", "exp_bucket"],
+        "context_cols": ["player_id", "position", "age_bucket", "exp_bucket",
+                         "height_bin", "weight_bin"],
+        "vocabs": dict(base.vocabs),
+        "player_vocab": player_vocab,
+        "position_vocab": position_vocab,
+        "skipped_players": skipped,
+    }
+    payload.update(train_kwargs)
+    return payload
+
+
+def generalized_arrays_from_cohort_streaming(
+    cohort_frame_paths: list[tuple[str, str]],
+    demographics: dict[str, dict],
+    *,
+    model_type: str = "transformer",
+    age_bin_width: int = 2,
+    exp_bin_width: int = 2,
+    seq_dtype=np.float16,
+    **train_kwargs: Any,
+) -> dict[str, Any]:
+    """Memory-bounded streaming variant of :func:`generalized_arrays_from_cohort`.
+
+    Identical payload contract (windowing/target alignment, the cohort-wide
+    :class:`BaseFeatureSet` vocab base, and the six context channels), but the
+    engineered frames are read from DISK one player at a time instead of being held
+    in RAM as a list. Host memory during pooling is therefore bounded by roughly
+    ``{combined frame the base owns} + {one player's frame + its transient arrays}
+    + {the output arrays}``, so a 240+ player cohort -- full careers, ZERO
+    truncation -- pools on an 8 GB host without the OOM that killed the monolithic
+    float32 path.
+
+    Two passes over the checkpoint files:
+      1. Load each frame, count windows, concatenate once to build the shared base;
+         the per-player list is freed immediately after (the base owns `combined`).
+      2. Reload each frame individually, map it through the shared base, fill a
+         pre-allocated output slice, and free the frame before the next player.
+
+    Sequences are allocated directly in `seq_dtype` (default float16 -- lossless per
+    docs/payload_precision.md), so there is no float32 intermediate and no post-hoc
+    `.astype` cast (the old pool-then-cast peak was ~1.5x the sequences array).
+
+    Args:
+        cohort_frame_paths: ``[(player_slug, path_to_pickled_engineered_df), ...]``;
+            each pickle holds the engineered frame with a ``date`` column.
+        demographics: same mapping as :func:`generalized_arrays_from_cohort`.
+        model_type / age_bin_width / exp_bin_width: as for the in-memory variant.
+        seq_dtype: dtype for the sequences output (float16 default).
+        **train_kwargs: training-payload overrides.
+
+    Returns:
+        A :func:`train_job`-compatible payload dict -- same keys/shape as the
+        in-memory variant, with ``sequences`` carrying `seq_dtype`, PLUS
+        ``window_dates`` / ``window_player_ids``: per-window metadata (the target
+        game's date as an int64 ns ordinal + the player's cohort index) that the
+        #4 temporal split consumes. The legacy in-memory path does not emit these.
+    """
+    import pandas as pd  # lazy: dispatcher-side only
+
+    from .feature_registry import BaseFeatureSet
+
+    if not cohort_frame_paths:
+        raise ValueError("generalized cohort is empty")
+
+    # ---- Pass 1: count windows + build the cohort-wide base from disk --------
+    loaded: list[tuple[str, Any]] = []
+    skipped: list[str] = []
+    n_windows = 0
+    for slug, path in cohort_frame_paths:
+        df = pd.read_pickle(path)
+        if len(df) <= SEQUENCE_LENGTH:
+            skipped.append(slug)
+        else:
+            n_windows += len(df) - SEQUENCE_LENGTH
+            loaded.append((slug, df))
+    if n_windows == 0:
+        raise ValueError(
+            f"no cohort player had enough games to window (need > {SEQUENCE_LENGTH}); "
+            f"skipped={skipped}"
+        )
+    combined = pd.concat([df for _, df in loaded], ignore_index=True)
+    base = BaseFeatureSet(combined)
+    numeric_cols, embedding_cols = base.for_torch()
+    del loaded  # free per-player frames; the base owns `combined` from here
+
+    # Context vocabs: player identity (cohort order) + observed positions.
+    player_vocab = {slug: i + 1 for i, (slug, _) in enumerate(cohort_frame_paths)}
+    pos_set: set[str] = set()
+    for slug, _ in cohort_frame_paths:
+        p = (demographics.get(slug) or {}).get("position")
+        if isinstance(p, str) and p:
+            pos_set.add(p)
+    position_vocab = {p: i + 1 for i, p in enumerate(sorted(pos_set))}
+
+    # ---- Allocate outputs directly in seq_dtype (no float32 intermediate) ----
+    sequences = np.empty((n_windows, SEQUENCE_LENGTH, len(numeric_cols)), dtype=seq_dtype)
+    cat_base = np.empty((n_windows, SEQUENCE_LENGTH, len(embedding_cols)), dtype=np.int64)
+    targets = np.empty((n_windows, len(TARGETS)), dtype=np.float32)
+    ctx = np.empty((n_windows, 6), dtype=np.int64)
+    # Per-window metadata for the #4 temporal split: each window's target-game
+    # date (int64 ns ordinal -- globally sortable across players) + the player's
+    # cohort index. Window i of a date-sorted frame predicts game i+SEQ_LEN, so
+    # dates slice from SEQUENCE_LENGTH onward (see sequence_arrays_from_games).
+    window_dates = np.empty(n_windows, dtype=np.int64)
+    window_player_ids = np.empty(n_windows, dtype=np.int64)
+
+    # ---- Pass 2: reload each frame, fill its slice, free it -----------------
+    offset = 0
+    for slug, path in cohort_frame_paths:
+        # read_pickle types as DataFrame|Series; we pickle DataFrames. Bind to Any
+        # so .sort_values resolves -- matches the in-memory path's Any-typed frames.
+        frame: Any = pd.read_pickle(path)
+        frame = frame.sort_values("date").reset_index(drop=True)
+        if len(frame) <= SEQUENCE_LENGTH:
+            continue
+        arrays = sequence_arrays_from_games(frame, base=base)
+        count = len(arrays["sequences"])
+        ctx_i = _context_block(slug, frame, count, demographics, player_vocab,
+                               position_vocab, age_bin_width, exp_bin_width)
+        sequences[offset:offset + count] = arrays["sequences"]
+        cat_base[offset:offset + count] = arrays["cat_sequences"]
+        targets[offset:offset + count] = arrays["targets"]
+        ctx[offset:offset + count] = ctx_i
+        # Temporal-split metadata (#4): frame is date-sorted (above); window i's
+        # target game is row i+SEQUENCE_LENGTH, so its date is dates_ns[i+SEQ_LEN].
+        dates_ns = (pd.to_datetime(frame["date"]).to_numpy(dtype="datetime64[ns]")
+                    .view("int64"))
+        window_dates[offset:offset + count] = dates_ns[SEQUENCE_LENGTH:SEQUENCE_LENGTH + count]
+        window_player_ids[offset:offset + count] = player_vocab[slug]
+        offset += count
+        del frame, arrays, ctx_i  # RAM bounded by one player + the outputs
+
+    # ---- Finalize (mirrors generalized_arrays_from_cohort's tail exactly) ----
+    ctx_bcast = np.repeat(ctx[:, None, :], SEQUENCE_LENGTH, axis=1)
+    cat_sequences = np.concatenate([cat_base, ctx_bcast], axis=-1).astype(np.int64)
+    cat_vocabs = [len(base.vocabs.get(col, {})) + 1 for col in embedding_cols]
+    cat_vocabs += [len(player_vocab) + 1, len(position_vocab) + 1, 31, 26, 46, 36]
+
+    payload: dict[str, Any] = {
+        "sequences": sequences,
+        "targets": targets,
+        "cat_sequences": cat_sequences,
+        "cat_vocabs": cat_vocabs,
+        "model_type": model_type,
+        "player": f"cohort[{len(cohort_frame_paths) - len(skipped)}]",
+        "window_dates": window_dates,
+        "window_player_ids": window_player_ids,
+        "embedding_cols": embedding_cols,
+        "numeric_cols": numeric_cols,
+        "context_cols": ["player_id", "position", "age_bucket", "exp_bucket",
+                         "height_bin", "weight_bin"],
         "vocabs": dict(base.vocabs),
         "player_vocab": player_vocab,
         "position_vocab": position_vocab,
@@ -530,6 +715,58 @@ def train_rf(payload: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+# ---------------------------------------------------------------------------
+# Count-aware loss (forecast roadmap #1)
+# ---------------------------------------------------------------------------
+# All 12 targets are non-negative counts. MSE assumes Gaussian, constant-variance
+# error -- a poor fit for the low-count stats where R^2 is weakest (STL/BLK/OREB),
+# whose variance tracks their mean. A Poisson log-link likelihood (the model emits
+# log(rate); predictions are exp(output)) is the correct objective for counts and
+# handles y=0 with no special-casing. loss_type travels INSIDE the artifact so
+# every inference/eval path maps outputs back to count scale -- scoring a log-rate
+# as a count is silently wrong, so the link must be self-describing, not assumed.
+
+LOSS_TYPES = ("mse", "poisson")
+
+
+def _build_criterion(loss_type: str) -> nn.Module:
+    """Return the loss for a configured parameterization.
+
+    Poisson uses the log link (``log_input=True``): the model emits log(rate) and
+    PyTorch computes ``exp(log_input) - target*log_input`` in a numerically stable
+    way (the ``log(target!)`` term is dropped -- constant w.r.t. the parameters).
+    """
+    if loss_type == "mse":
+        return nn.MSELoss()
+    if loss_type == "poisson":
+        return nn.PoissonNLLLoss(log_input=True)
+    raise ValueError(f"Unknown loss_type {loss_type!r}; expected one of {LOSS_TYPES}")
+
+
+def _artifact_unpack(obj: Any) -> tuple[dict[str, torch.Tensor], str]:
+    """Split a loaded artifact into ``(state_dict, loss_type)``.
+
+    Backward-compatible: artifacts saved before count-aware loss are bare
+    state_dicts and unpack to ``(obj, "mse")``. Newer artifacts are dicts carrying
+    ``{"state_dict", "loss_type"}`` so the output link is self-describing.
+    """
+    if isinstance(obj, dict) and "state_dict" in obj:
+        return obj["state_dict"], str(obj.get("loss_type", "mse"))
+    return obj, "mse"
+
+
+def _apply_link(preds: np.ndarray, loss_type: str) -> np.ndarray:
+    """Map raw model output to the count scale before scoring.
+
+    Poisson outputs are log-rates -> ``exp``; mse outputs are already counts ->
+    identity. Every eval/inference path must run predictions through this so a
+    log-rate is never compared against a count.
+    """
+    if loss_type == "poisson":
+        return np.exp(preds)
+    return preds
+
+
 def train_torch(payload: dict[str, Any], kind: str) -> dict[str, Any]:
     """Train a Transformer or LSTM on dispatched sequence arrays.
 
@@ -538,11 +775,13 @@ def train_torch(payload: dict[str, Any], kind: str) -> dict[str, Any]:
     from ``for_torch()``) with per-channel vocab sizes in ``cat_vocabs``. When
     absent, the models train in numeric-only mode.
 
-    Evaluation protocol: windows are shuffled (seeded) before splitting so the
-    train/val boundary is a random holdout rather than the tail of pool order.
-    Training uses the train slice only; validation runs on the held-out slice.
-    Early stopping halts when val loss fails to improve for ``patience`` epochs
-    (default 10); the best-val-loss weights are kept for the final artifact.
+    Evaluation protocol: ``split_mode`` orders windows before the 80/20 split.
+    "random" (default) shuffles (seeded) -> random holdout. "temporal" (#4) sorts
+    by each window's target-game date -> train on the past, validate on the future
+    (honest forecast eval; no near-duplicate leakage across the boundary). Training
+    uses the train slice only; validation runs on the held-out slice. Early stopping
+    halts when val loss fails to improve for ``patience`` epochs (default 10); the
+    best-val-loss weights are kept for the final artifact.
     """
     sequences = np.asarray(payload["sequences"], dtype=np.float32)
     targets = np.asarray(payload["targets"], dtype=np.float32)
@@ -554,22 +793,53 @@ def train_torch(payload: dict[str, Any], kind: str) -> dict[str, Any]:
     batch_size = int(payload.get("batch_size", 32))
     seed = int(payload.get("seed", 42))
     patience = int(payload.get("patience", 10))
+    # Count-aware loss (roadmap #1): "mse" (default, backward-compatible) or
+    # "poisson" (log-link for count targets). Validated here so a bad config fails
+    # before burning GPU; carried into the artifact so eval applies the right link.
+    loss_type = str(payload.get("loss_type", "mse"))
+    if loss_type not in LOSS_TYPES:
+        raise ValueError(f"Unknown loss_type {loss_type!r}; expected one of {LOSS_TYPES}")
+    # Split mode (#4): "random" (default) = seeded-shuffle holdout; "temporal" =
+    # sort by target-game date, train past / validate future. Validated here so a
+    # bad config fails before burning GPU. Same 80/20 boundary as random, so the
+    # delta isolates split METHOD, not ratio.
+    split_mode = str(payload.get("split_mode", "random"))
+    if split_mode not in ("random", "temporal"):
+        raise ValueError(f"Unknown split_mode {split_mode!r}; expected 'random' or 'temporal'")
     torch.manual_seed(seed)
 
-    # Shuffle windows so the train/val split is a random holdout, not pool-order tail.
+    # Order windows for the split. "random": seeded shuffle -> random holdout.
+    # "temporal" (#4): stable argsort by target-game date -> first 80% is the past,
+    # last 20% the future (honest forecast eval, no boundary leakage).
     n = len(sequences)
     rng = np.random.default_rng(seed)
-    perm = rng.permutation(n)
+    if split_mode == "temporal":
+        window_dates = payload.get("window_dates")
+        if window_dates is None:
+            raise ValueError(
+                "split_mode='temporal' requires payload['window_dates'] (per-window "
+                "target-game date ordinals); re-pool with the streaming path to emit it"
+            )
+        window_dates = np.asarray(window_dates)
+        if len(window_dates) != n:
+            raise ValueError(f"window_dates length {len(window_dates)} != n windows {n}")
+        perm = np.argsort(window_dates, kind="stable")
+    else:
+        perm = rng.permutation(n)
     sequences = sequences[perm]
     targets = targets[perm]
     if cat_sequences is not None:
         cat_sequences = cat_sequences[perm]
 
     device = _resolve_device()
-    seq_tensor = torch.from_numpy(sequences).to(device)
-    tgt_tensor = torch.from_numpy(targets).to(device)
+    # Keep tensors on CPU -- the DataLoader moves per-batch to device, bounding
+    # GPU memory to ~batch_size * seq_len * n_features instead of the full dataset.
+    # On an 8 GB Jetson (unified memory), a 240p payload's float32 sequences alone
+    # are ~2.6 GiB; monolithic .to(device) OOMs. Batched transfer fits easily.
+    seq_tensor = torch.from_numpy(sequences)
+    tgt_tensor = torch.from_numpy(targets)
     cat_tensor = (
-        torch.from_numpy(cat_sequences).to(device) if cat_sequences is not None else None
+        torch.from_numpy(cat_sequences) if cat_sequences is not None else None
     )
 
     input_dim = sequences.shape[-1]
@@ -591,11 +861,31 @@ def train_torch(payload: dict[str, Any], kind: str) -> dict[str, Any]:
     else:
         raise ValueError(f"Unknown torch model kind: {kind}")
 
-    # Held-out split: train on first 80%, validate on last 20% (post-shuffle).
+    # Held-out split: train on first 80%, validate on last 20% (post-ordering:
+    # seeded shuffle for "random", date-sort for "temporal" -> past/future).
     eval_size = max(1, n // 5)
     eval_start = n - eval_size
     train_slice = slice(0, eval_start)
     val_slice = slice(eval_start, n)
+
+    # Self-certify the split: for temporal, record + log the ACTUAL train/val date
+    # boundary so the run proves past-vs-future (the whole point of #4). Never trust
+    # the flag without the echo. split_boundary rides back in the result for tests.
+    split_boundary: dict[str, int] | None = None
+    if split_mode == "temporal":
+        wd_sorted = window_dates[perm]  # date-ordered (perm = argsort of window_dates)
+        train_date_max = int(wd_sorted[eval_start - 1])
+        val_date_min = int(wd_sorted[eval_start])
+        split_boundary = {"train_date_max": train_date_max, "val_date_min": val_date_min}
+        logger.info(
+            "split_mode=temporal: train %d [%s .. %s] | val %d [%s .. %s]",
+            eval_start, np.datetime64(int(wd_sorted[0]), "ns"),
+            np.datetime64(train_date_max, "ns"), eval_size,
+            np.datetime64(val_date_min, "ns"), np.datetime64(int(wd_sorted[-1]), "ns"),
+        )
+    else:
+        logger.info("split_mode=random: train %d / val %d (seeded shuffle holdout)",
+                    eval_start, eval_size)
 
     if cat_tensor is not None:
         train_ds = torch.utils.data.TensorDataset(
@@ -613,7 +903,7 @@ def train_torch(payload: dict[str, Any], kind: str) -> dict[str, Any]:
     dataloader = torch.utils.data.DataLoader(train_ds, batch_size=batch_size, shuffle=True)
 
     optimizer = optim.Adam(model.parameters(), lr=0.001)
-    criterion = nn.MSELoss()
+    criterion = _build_criterion(loss_type)
 
     # Early-stopping state: track best val loss + save best weights.
     best_val_loss = float("inf")
@@ -630,6 +920,12 @@ def train_torch(payload: dict[str, Any], kind: str) -> dict[str, Any]:
             else:
                 seq, tgt = batch
                 cat_b = None
+            # Tensors live on CPU; move just this batch to the device so GPU memory
+            # stays ~batch_size-sized instead of holding the full dataset (240p fix).
+            seq = seq.to(device)
+            tgt = tgt.to(device)
+            if cat_b is not None:
+                cat_b = cat_b.to(device)
             optimizer.zero_grad()
             loss = criterion(model(seq, cat_b), tgt)
             loss.backward()
@@ -643,9 +939,9 @@ def train_torch(payload: dict[str, Any], kind: str) -> dict[str, Any]:
             val_loss_sum = 0.0
             val_batches = 0
             for i in range(0, len(val_seq), batch_size):
-                vs = val_seq[i : i + batch_size]
-                vt = val_tgt[i : i + batch_size]
-                vc = val_cat[i : i + batch_size] if val_cat is not None else None
+                vs = val_seq[i : i + batch_size].to(device)
+                vt = val_tgt[i : i + batch_size].to(device)
+                vc = val_cat[i : i + batch_size].to(device) if val_cat is not None else None
                 vl = criterion(model(vs, vc), vt)
                 val_loss_sum += vl.item()
                 val_batches += 1
@@ -681,18 +977,22 @@ def train_torch(payload: dict[str, Any], kind: str) -> dict[str, Any]:
         preds = []
         trues = []
         for i in range(len(val_seq)):
-            cat_i = val_cat[i].unsqueeze(0) if val_cat is not None else None
-            p = model(val_seq[i].unsqueeze(0), cat_i)
+            cat_i = val_cat[i].unsqueeze(0).to(device) if val_cat is not None else None
+            p = model(val_seq[i].unsqueeze(0).to(device), cat_i)
             preds.append(p.squeeze(0).cpu().numpy())
             trues.append(val_tgt[i].cpu().numpy())
-    all_preds = np.vstack(preds)
+    # Map outputs to count scale before scoring: poisson emits log-rates (exp),
+    # mse already emits counts (identity). Scoring a log-rate as a count is wrong.
+    all_preds = _apply_link(np.vstack(preds), loss_type)
     all_trues = np.vstack(trues)
     metrics = _metrics_from_predictions(all_trues, all_preds)
 
-    # Serialize CPU state_dict (never ship CUDA tensors over RPC).
+    # Serialize CPU state_dict (never ship CUDA tensors over RPC), wrapped with
+    # loss_type so the artifact is self-describing: every loader knows whether the
+    # outputs are counts (mse) or log-rates (poisson) and applies the right link.
     cpu_state = {k: v.detach().cpu() for k, v in model.state_dict().items()}
     buf = io.BytesIO()
-    torch.save(cpu_state, buf)
+    torch.save({"state_dict": cpu_state, "loss_type": loss_type}, buf)
     return {
         "artifact": buf.getvalue(),
         "artifact_ext": ".pt",
@@ -702,6 +1002,9 @@ def train_torch(payload: dict[str, Any], kind: str) -> dict[str, Any]:
         "device": str(device),
         "epochs_run": epochs_run,
         "best_val_loss": best_val_loss,
+        "loss_type": loss_type,
+        "split_mode": split_mode,
+        "split_boundary": split_boundary,
     }
 
 
@@ -773,7 +1076,9 @@ def predict_job(payload: dict[str, Any]) -> dict[str, Any]:
     else:
         raise ValueError(f"Unknown model_type: {kind}")
 
-    state = torch.load(io.BytesIO(artifact), map_location=device, weights_only=True)
+    state, loss_type = _artifact_unpack(
+        torch.load(io.BytesIO(artifact), map_location=device, weights_only=True)
+    )
     model.load_state_dict(state)
     model.to(device)
     model.eval()
@@ -785,6 +1090,7 @@ def predict_job(payload: dict[str, Any]) -> dict[str, Any]:
             preds = model(seq_tensor, cat_tensor).cpu().numpy()
         else:
             preds = model(seq_tensor).cpu().numpy()
+    preds = _apply_link(preds, loss_type)  # count scale (exp for poisson log-link)
 
     return {
         "predictions": preds,

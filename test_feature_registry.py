@@ -40,11 +40,12 @@ _PARQUET = sorted(glob.glob(os.path.join(_HERE, 'data', 'players_parquet', '*.pa
 
 @pytest.fixture(autouse=True)
 def _no_db(monkeypatch):
-    """engineer_features queries app.db for positions/team coords; stub them out
-    so these tests are CI-safe (no app.db required). Neither affects the
-    feature-selection logic under test."""
+    """engineer_features queries app.db for positions/team coords/height-weight;
+    stub them out so these tests are CI-safe (no app.db required). None affect
+    the feature-selection logic under test."""
     monkeypatch.setattr(fe, '_get_player_positions', lambda db_path='app.db': {})
     monkeypatch.setattr(fe, '_get_team_coords', lambda db_path='app.db': {})
+    monkeypatch.setattr(fe, '_get_player_height_weights', lambda db_path='app.db': {})
 
 
 def _engineered_frame(enable_topn: bool = False) -> pd.DataFrame:
