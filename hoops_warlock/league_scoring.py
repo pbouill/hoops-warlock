@@ -3,7 +3,7 @@
 Pure logic — no DB, no torch, no model deps. The training/eval harness feeds it
 projected stats; it returns per-game categories, weekly team totals, and H2H
 category-win results. This is the single source of truth for how the league is
-scored (see ``ML_MODEL_README.md`` §League Scoring).
+scored (see ``docs/league_rules.md`` §Scoring categories).
 
 League format (confirmed):
 - 10 categories: pts, reb, ast, stl, blk, 3pm, td, tov, fg_pct, ft_pct.

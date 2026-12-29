@@ -9,10 +9,11 @@ import logging
 import re
 from typing import Dict, List, Optional, Tuple
 from datetime import datetime, timedelta
-from sqlalchemy import create_engine, Column, Integer, String, Boolean, ForeignKey, DateTime
+from sqlalchemy import (
+    create_engine, Column, Integer, String, Boolean, ForeignKey, DateTime,
+    Float, Text, UniqueConstraint, Index,
+)
 from sqlalchemy.orm import sessionmaker, relationship, declarative_base
-
-from hoops_warlock.stats_cache import PlayerGameStats, init_db
 
 logger = logging.getLogger(__name__)
 
@@ -20,6 +21,72 @@ DB_URL = 'sqlite:///./app.db'
 engine = create_engine(DB_URL, echo=False)
 SessionLocal = sessionmaker(bind=engine)
 Base = declarative_base()
+
+
+class PlayerGameStats(Base):
+    """Player game statistics (player_game_stats table).
+
+    Inlined from the retired stats_cache module (bbref cache layer);
+    build_nba_schedule_tables reads this table to derive team schedules.
+    """
+    __tablename__ = 'player_game_stats'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    player_slug = Column(String(20), nullable=False, index=True)
+    season = Column(Integer, nullable=False, index=True)
+    game_date = Column(String(10), nullable=False)  # YYYY-MM-DD
+    opponent = Column(String(10), nullable=False)
+    is_home = Column(Integer, default=1)
+    result = Column(String(20), default='')
+
+    # Playing time
+    mp = Column(Float, default=0.0)
+    gs = Column(Integer, default=0)
+
+    # Basic stats
+    pts = Column(Float, default=0.0)
+    trb = Column(Float, default=0.0)
+    ast = Column(Float, default=0.0)
+    stl = Column(Float, default=0.0)
+    blk = Column(Float, default=0.0)
+    tov = Column(Float, default=0.0)
+    pf = Column(Float, default=0.0)
+
+    # Shooting
+    fg = Column(Float, default=0.0)
+    fga = Column(Float, default=0.0)
+    three_pt = Column(Float, default=0.0)
+    three_pta = Column(Float, default=0.0)
+    ft = Column(Float, default=0.0)
+    fta = Column(Float, default=0.0)
+    orb = Column(Float, default=0.0)
+    drb = Column(Float, default=0.0)
+
+    # Advanced
+    gmsc = Column(Float, default=0.0)
+    plus_minus = Column(Float, default=0.0)
+
+    # Derived
+    fantasy_points = Column(Float, default=0.0)
+    team_pts = Column(Float, default=0.0)
+    opp_pts = Column(Float, default=0.0)
+    pt_diff = Column(Float, default=0.0)
+    won = Column(Integer, default=0)
+
+    # Metadata
+    scraped_at = Column(String(30), default='')
+    raw_json = Column(Text, default='{}')
+
+    __table_args__ = (
+        UniqueConstraint('player_slug', 'season', 'game_date', name='uq_player_game'),
+        Index('ix_player_season', 'player_slug', 'season'),
+    )
+
+
+def init_db():
+    """Create all tables."""
+    Base.metadata.create_all(engine)
+    logger.info('Database tables created/verified')
 
 
 class NBATeam(Base):

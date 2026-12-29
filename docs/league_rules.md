@@ -1,7 +1,6 @@
 # League Rules — hoops-warlock
 
-Canonical reference for the fantasy league format. The scoring-category table is
-mirrored in `ML_MODEL_README.md` §League Scoring; this doc adds roster, lineup,
+Canonical reference for the fantasy league format. This doc covers roster, lineup,
 waiver, and IL rules confirmed from the league's Yahoo lineup screen + manager.
 
 ## Format

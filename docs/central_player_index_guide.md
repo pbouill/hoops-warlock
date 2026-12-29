@@ -488,7 +488,7 @@ index = initialize_central_index(verbose=True)
 
 ## Examples
 
-See `example_central_index_usage.py` for practical examples.
+See `test_central_player_index.py` for practical usage examples.
 
 ## Support
 
