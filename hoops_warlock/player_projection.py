@@ -33,7 +33,6 @@ from __future__ import annotations
 import csv
 import os
 import sqlite3
-from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Optional
 
@@ -43,6 +42,7 @@ import torch
 
 from .feature_registry import BaseFeatureSet
 from .league_scoring import GameCategories, project_categories
+from .paths import DB_PATH, REPO_ROOT  # noqa: F401 (re-exported for drivers)
 from .player_demographics import load_demographics_bulk
 from .remote_training import (
     SEQUENCE_LENGTH,
@@ -81,24 +81,6 @@ INFERENCE_COLS = (
 # age capped at 30 (vocab 31), experience at 25 (vocab 26), height 2-inch bins
 # (vocab 46), weight 10-lb bins (vocab 36); id 0 = unknown.
 _AGE_VOCAB, _EXP_VOCAB, _HEIGHT_VOCAB, _WEIGHT_VOCAB = 31, 26, 46, 36
-
-REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DB_PATH = os.path.join(REPO_ROOT, "app.db")
-
-
-@contextmanager
-def _repo_cwd():
-    """Run a block with cwd=REPO_ROOT.
-
-    ``load_demographics_bulk`` resolves ``app.db`` relative to cwd; this keeps the
-    module correct regardless of where a driver is invoked from.
-    """
-    old = os.getcwd()
-    os.chdir(REPO_ROOT)
-    try:
-        yield
-    finally:
-        os.chdir(old)
 
 
 def _read_frame_df(path: str) -> pd.DataFrame:
@@ -187,8 +169,7 @@ class ProjectionContext:
         self.cohort_base.discard_frame()
 
         # --- demographics + position vocab (cohort) ---
-        with _repo_cwd():
-            self.demographics = load_demographics_bulk(self.order)
+        self.demographics = load_demographics_bulk(self.order)
         pos_set = {(self.demographics.get(s) or {}).get("position") for s in self.order}
         pos_values = sorted(p for p in pos_set if isinstance(p, str) and p)
         self.position_vocab = {p: i + 1 for i, p in enumerate(pos_values)}
@@ -272,8 +253,7 @@ class ProjectionContext:
     def _demographics_for(self, slug: str) -> dict:
         demo = self.demographics.get(slug)
         if demo is None:
-            with _repo_cwd():
-                loaded = load_demographics_bulk([slug])
+            loaded = load_demographics_bulk([slug])
             demo = loaded.get(slug, {})
             self.demographics[slug] = demo
         return demo

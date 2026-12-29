@@ -12,9 +12,11 @@ from typing import Optional
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
+from hoops_warlock.paths import DB_PATH
+
 logger = logging.getLogger(__name__)
 
-DB_URL = 'sqlite:///./app.db'
+DB_URL = f'sqlite:///{DB_PATH}'
 engine = create_engine(DB_URL, echo=False)
 SessionLocal = sessionmaker(bind=engine)
 

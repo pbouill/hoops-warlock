@@ -14,11 +14,13 @@ from sqlalchemy import (
     ForeignKey,
     create_engine,
 )
+from sqlalchemy.engine import Engine
 from sqlalchemy.orm import (
     sessionmaker, 
     DeclarativeBase, 
     Mapped, 
     Synonym,
+    Session,
     mapped_column, 
     relationship,
     validates,
@@ -30,14 +32,57 @@ from sqlalchemy.ext.hybrid import hybrid_property
 
 from hoops_warlock.auth import AccessTokenGrant
 from hoops_warlock.enums import GameTypes, GameCodes, DraftStatus, ScoringTypes, FeloTiers
+from hoops_warlock.paths import DB_PATH
 from hoops_warlock.util.log import logger
 
 
-DB_URL = 'sqlite:///./app.db'
+DB_URL = f'sqlite:///{DB_PATH}'
 
-engine = create_engine(DB_URL, echo=True, connect_args={'check_same_thread': False})
-SessionLocal = sessionmaker(bind=engine)
-session = SessionLocal()
+# Lazy singletons: importing this module has no side effects (no engine, no
+# connection, no DDL). Prefer get_engine()/get_session() over the legacy
+# module-level ``engine``/``SessionLocal``/``session`` names, which remain
+# importable as lazy aliases via ``__getattr__`` below.
+_engine: Optional[Engine] = None
+_session_factory: Optional[sessionmaker[Session]] = None
+_session: Optional[Session] = None
+
+
+def get_engine() -> Engine:
+    global _engine
+    if _engine is None:
+        _engine = create_engine(DB_URL, connect_args={'check_same_thread': False})
+        Base.metadata.create_all(bind=_engine)
+    return _engine
+
+
+def get_session_factory() -> sessionmaker[Session]:
+    global _session_factory
+    if _session_factory is None:
+        _session_factory = sessionmaker(bind=get_engine())
+    return _session_factory
+
+
+def get_session() -> Session:
+    global _session
+    if _session is None:
+        _session = get_session_factory()()
+    return _session
+
+
+def init_db() -> None:
+    """Create all tables if they do not exist (idempotent)."""
+    get_engine()
+
+
+def __getattr__(name: str) -> Any:
+    # Back-compat lazy aliases for the former module-level singletons.
+    if name == 'engine':
+        return get_engine()
+    if name == 'SessionLocal':
+        return get_session_factory()
+    if name == 'session':
+        return get_session()
+    raise AttributeError(f'module {__name__!r} has no attribute {name!r}')
 
 def get_utc_timestamp() -> datetime:
     return datetime.now(timezone.utc)
@@ -49,12 +94,13 @@ class Base(DeclarativeBase):
     updated_at: Mapped[datetime] = mapped_column(DateTime, doc='Last update timestamp', default=get_utc_timestamp, onupdate=get_utc_timestamp)
 
     def save(self) -> Self:
-        if self not in session:
-            session.add(self)
+        s = get_session()
+        if self not in s:
+            s.add(self)
         else:
-            session.merge(self)
-        session.commit()
-        session.refresh(self)
+            s.merge(self)
+        s.commit()
+        s.refresh(self)
         return self
     
     @classmethod
@@ -70,7 +116,7 @@ class Base(DeclarativeBase):
                 kwargs[k] = d.pop(k)
         if d:
             logger.debug(f'Unused keys: {d}')
-        if (o := session.query(cls).filter_by(**kwargs).first()) is not None:
+        if (o := get_session().query(cls).filter_by(**kwargs).first()) is not None:
             return o
         return cls(**kwargs)
     
@@ -95,7 +141,7 @@ class Base(DeclarativeBase):
     
     @classmethod
     def get_by_primary_key(cls, primary_key: Any) -> Optional[Self]:
-        return session.get(cls, primary_key)
+        return get_session().get(cls, primary_key)
     
 
     @classmethod
@@ -309,7 +355,7 @@ class LeagueRecord(KeyedBase):
     
     @property
     def game(self) -> Optional[GameRecord]:
-        return session.get(GameRecord, self.game_key)
+        return get_session().get(GameRecord, self.game_key)
 
     # relationships
     # game: Mapped[GameRecord] = relationship(back_populates='leagues')
@@ -366,15 +412,15 @@ class TeamRecord(KeyedBase):
 
     @property
     def league(self) -> Optional[LeagueRecord]:
-        return session.get(LeagueRecord, self.league_key)
-
+        return get_session().get(LeagueRecord, self.league_key)
+    
     @property
     def game(self) -> Optional[GameRecord]:
-        return session.get(GameRecord, self.game_key)
+        return get_session().get(GameRecord, self.game_key)
     
     @property
     def managers(self) -> list[ManagerRecord]:
-        return session.query(ManagerRecord).filter(ManagerRecord.league_key == self.league_key).all()
+        return get_session().query(ManagerRecord).filter(ManagerRecord.league_key == self.league_key).all()
     
 
 class ManagerRecord(Base):
@@ -424,7 +470,7 @@ class TeamUsers(Base):
 
     @property
     def manager(self) -> Optional[ManagerRecord]:
-        return session.query(ManagerRecord).get({'guid': self.guid, 'league_key': self.league_key})
+        return get_session().query(ManagerRecord).get({'guid': self.guid, 'league_key': self.league_key})
 
 
 class PlayerRecord(Base):
@@ -450,7 +496,4 @@ class PlayerRecord(Base):
 #     # index/key columns
 #     league_key: Mapped[str] = mapped_column(String, ForeignKey('leagues.league_key'), primary_key=True, doc='League key')
 #     player_id
-
-
-Base.metadata.create_all(bind=engine)
 

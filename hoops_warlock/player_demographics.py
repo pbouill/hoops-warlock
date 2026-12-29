@@ -18,6 +18,8 @@ from datetime import datetime
 from typing import Dict, List, Optional
 import logging
 
+from hoops_warlock.paths import DB_PATH
+
 logger = logging.getLogger(__name__)
 
 # Columns the bulk loader pulls (static per-player attributes).
@@ -73,7 +75,7 @@ def load_player_demographics(player_slug: str, as_of_date: str = None) -> Dict:
         Dict with player demographics
     """
     try:
-        conn = sqlite3.connect('app.db')
+        conn = sqlite3.connect(DB_PATH)
         cursor = conn.cursor()
         
         cursor.execute('''
@@ -130,7 +132,7 @@ def load_demographics_bulk(player_slugs: Optional[List[str]] = None) -> Dict[str
                        'height_inches': int|None, 'weight_lbs': int|None}}
     """
     try:
-        conn = sqlite3.connect('app.db')
+        conn = sqlite3.connect(DB_PATH)
         cursor = conn.cursor()
         if player_slugs:
             placeholders = ','.join('?' * len(player_slugs))
