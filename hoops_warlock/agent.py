@@ -8,7 +8,8 @@ from fastapi import Request
 
 from hoops_warlock.enums import SessionKeys
 from hoops_warlock.errors import InvalidSessionError
-from hoops_warlock.config import YAHOO_CLIENT_ID, YAHOO_CLIENT_SECRET, NGROK_ENDPOINT, YAHOO_LEAGUE_ID
+from hoops_warlock import config
+from hoops_warlock.config import YAHOO_CLIENT_ID, YAHOO_CLIENT_SECRET, NGROK_ENDPOINT
 from hoops_warlock.auth import AccessTokenGrant
 from hoops_warlock.api import YAHOO_API_BASE_URL, Game, Games, get_resource_or_collection_cls
 from hoops_warlock.api.base import APIData, Collection, Resource
@@ -38,11 +39,12 @@ ResourceIterTuple: TypeAlias = tuple[Resource, list[SubResource] | None]
 class Agent:
     def __init__(
         self, 
-        league_id: int = YAHOO_LEAGUE_ID,
+        league_id: Optional[int] = None,
         code_verifier: Optional[str] = None,
         token: Optional[AccessTokenGrant] = None,
     ) -> None:
-        self.league_id = league_id
+        # Resolved lazily so importing this module never requires Yahoo env.
+        self.league_id = league_id if league_id is not None else config.YAHOO_LEAGUE_ID
         self.code_verifier = code_verifier or secrets.token_urlsafe(32)
         self.client = AsyncOAuth2Client(
             client_id=YAHOO_CLIENT_ID,

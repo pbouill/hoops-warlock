@@ -15,9 +15,11 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import sessionmaker, relationship, declarative_base
 
+from hoops_warlock.paths import DB_PATH
+
 logger = logging.getLogger(__name__)
 
-DB_URL = 'sqlite:///./app.db'
+DB_URL = f'sqlite:///{DB_PATH}'
 engine = create_engine(DB_URL, echo=False)
 SessionLocal = sessionmaker(bind=engine)
 Base = declarative_base()

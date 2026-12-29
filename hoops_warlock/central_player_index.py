@@ -30,10 +30,12 @@ import pandas as pd
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker
 
+from hoops_warlock.paths import DB_PATH
+
 logger = logging.getLogger(__name__)
 
 # Database and data paths
-DB_URL = 'sqlite:///./app.db'
+DB_URL = f'sqlite:///{DB_PATH}'
 ROSTER_MAPPING_FILE = Path(__file__).parent / "roster_player_mapping.json"
 
 # Kaggle API endpoints

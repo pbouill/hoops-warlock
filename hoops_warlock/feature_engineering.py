@@ -24,6 +24,7 @@ from pathlib import Path
 
 from .injury_filter import filter_out_injured_players, get_player_slug_mapping
 from .feature_registry import BaseFeatureSet
+from .paths import DB_PATH
 import sqlite3
 
 logger = logging.getLogger(__name__)
@@ -127,7 +128,7 @@ POSITION_MAP = {
 }
 
 
-def _get_player_positions(db_path: str = 'app.db') -> dict:
+def _get_player_positions(db_path: str = str(DB_PATH)) -> dict:
     """
     Load player position mapping from database.
     
@@ -166,7 +167,7 @@ def _get_player_positions(db_path: str = 'app.db') -> dict:
     return positions
 
 
-def _get_player_height_weights(db_path: str = 'app.db') -> dict:
+def _get_player_height_weights(db_path: str = str(DB_PATH)) -> dict:
     """
     Load player height/weight mapping from database.
 
@@ -200,7 +201,7 @@ def _get_player_height_weights(db_path: str = 'app.db') -> dict:
     return hw
 
 
-def _get_team_coords(db_path: str = 'app.db') -> dict:
+def _get_team_coords(db_path: str = str(DB_PATH)) -> dict:
     """
     Load team coordinates and elevation from database.
     

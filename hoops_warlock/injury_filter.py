@@ -14,13 +14,15 @@ from datetime import datetime, timedelta
 from typing import List, Set, Optional
 import logging
 
+from hoops_warlock.paths import DB_PATH
+
 logger = logging.getLogger(__name__)
 
 
 def get_injured_players_on_date(
     team_name: str,
     target_date: str,
-    db_path: str = 'app.db',
+    db_path: str = str(DB_PATH),
     include_day_to_day: bool = False
 ) -> Set[str]:
     """
@@ -81,7 +83,7 @@ def filter_out_injured_players(
     team_name: str,
     target_date: str,
     player_slug_mapping: dict,
-    db_path: str = 'app.db',
+    db_path: str = str(DB_PATH),
     include_day_to_day: bool = False
 ) -> List[int]:
     """
@@ -121,7 +123,7 @@ def filter_out_injured_players(
     return filtered_ids
 
 
-def get_player_slug_mapping(db_path: str = 'app.db') -> dict:
+def get_player_slug_mapping(db_path: str = str(DB_PATH)) -> dict:
     """
     Get mapping of personId to bbref_slug from the database.
     
@@ -171,7 +173,7 @@ def get_player_slug_mapping(db_path: str = 'app.db') -> dict:
 def is_player_injured(
     player_slug: str,
     target_date: str,
-    db_path: str = 'app.db',
+    db_path: str = str(DB_PATH),
     include_day_to_day: bool = False
 ) -> bool:
     """
